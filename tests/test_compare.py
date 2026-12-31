@@ -46,6 +46,8 @@ class Comparison(unittest.TestCase):
         html = self.out.read_text()
         self.assertEqual(self.out.stat().st_mode & 0o777, 0o600)
         self.assertEqual(html.count("<tr><th scope=row>"), 67)
+        self.assertIn("<th scope=row>U-01</th><td>취약</td><td>양호</td><td>개선</td>", html)
+        self.assertIn("<th scope=row>U-02</th><td>양호</td><td>취약</td><td>악화</td>", html)
         for label, count in zip(compare.GROUPS, [1, 1, 2, 2, 1, 0, 60]):
             self.assertIn(f"{label}<strong>{count}</strong>", html)
         self.assertNotIn("PRIVATE", html)
