@@ -18,7 +18,7 @@ import stat
 import subprocess
 import sys
 
-VERSION = "1.3.4"
+VERSION = "1.3.5"
 LEVELS = "상상상상상상하중하중하하중상상상상상상상상상상상상상상상하중중중하상상상상상상상상상상상상상상중상상중중하중중하중중상중상하중상중중중"
 PAGES = list(map(int, "12 15 21 25 27 29 31 32 33 34 35 36 37 39 40 41 42 44 45 46 48 49 50 51 52 53 54 56 61 62 65 66 67 68 70 77 80 83 86 89 93 96 99 102 105 111 113 116 118 121 122 124 127 131 134 135 139 141 143 145 148 150 159 160 164 166 171".split()))
 TITLES = """root 원격 로그인|암호 정책|실패 잠금|암호 분리 저장|UID 0|su 그룹 제한|계정 필요성|관리 그룹|그룹 필요성|UID 중복|로그인 셸|유휴 종료|암호 저장 방식
@@ -284,14 +284,19 @@ def homes():
 def locks_tmout(line):
     if "TMOUT" not in line:
         return False
-    lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|()")
-    lexer.whitespace_split = True
+    # Keep quotes until separators, reserved words and assignment prefixes are identified.
+    tokens = re.findall(r"""[;&|()]+|(?:[^ \t\r\n;&|()'"\\]|\\.?|'[^']*'?|"(?:[^"\\]|\\.?)*"?)+""", line)
     try:
-        for separator, words in itertools.groupby(lexer, lambda w: bool(re.fullmatch(r"[;&|()]+", w))):
+        for separator, group in itertools.groupby(tokens, lambda w: w[0] in ";&|()"):
             if separator:
                 continue
-            command = next(words)
-            if command in ("then", "else", "do"):
+            group = itertools.dropwhile(lambda w: w in ("{", "if", "then", "else", "do", "!"), group)
+            group = itertools.dropwhile(lambda w: re.match(r"[a-zA-Z_][a-zA-Z_0-9]*=", w), group)
+            # Read lazily so an incomplete tail cannot hide an earlier declaration.
+            words = shlex.shlex(" ".join(group), posix=True)
+            words.whitespace_split = True
+            command = next(words, None)
+            while command in ("builtin", "command"):
                 command = next(words, None)
             if command not in ("readonly", "declare", "typeset"):
                 continue

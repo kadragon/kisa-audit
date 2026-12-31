@@ -113,6 +113,26 @@ class RockyTests(unittest.TestCase):
 
     def test_tmout_readonly(self):
         for line, within, outside, locked in [
+                ("{ readonly TMOUT; }", 0, 0, 1),
+                ("f() { readonly TMOUT=600; }", 1, 0, 1),
+                ("builtin readonly TMOUT", 0, 0, 1),
+                ("command readonly TMOUT=600", 1, 0, 1),
+                ("if readonly TMOUT; then :; fi", 0, 0, 1),
+                ("! readonly TMOUT", 0, 0, 1),
+                ("TMOUT=600 readonly TMOUT", 1, 0, 1),
+                ("readonly TMOUT=600 PRIVATE \\", 1, 0, 1),
+                ('readonly TMOUT PRIVATE="unfinished', 0, 0, 1),
+                ("readonly\u00a0TMOUT", 0, 0, 0),
+                ("echo readonly TMOUT", 0, 0, 0),
+                ("echo { builtin readonly TMOUT", 0, 0, 0),
+                ("PRIVATE=1 command echo readonly TMOUT", 0, 0, 0),
+                ('echo "f() { readonly TMOUT; }"', 0, 0, 0),
+                ('echo ";" readonly TMOUT', 0, 0, 0),
+                ('"if" readonly TMOUT', 0, 0, 0),
+                ('"PRIVATE=1" readonly TMOUT', 0, 0, 0),
+                ('if ! PRIVATE="two words" builtin readonly TMOUT; then :; fi', 0, 0, 1),
+                ("'readonly TMOUT'", 0, 0, 0),
+                ('PRIVATE="if readonly TMOUT; then :; fi"', 0, 0, 0),
                 ("declare -r TMOUT=600", 1, 0, 1),
                 ("typeset -xr TMOUT=900", 0, 1, 1),
                 ("readonly PRIVATE TMOUT OTHER", 0, 0, 1),
@@ -329,7 +349,7 @@ class RockyTests(unittest.TestCase):
             audit.main()
         lines = out.getvalue().splitlines()
         self.assertNotIn("PRIVATE",out.getvalue())
-        self.assertIn("v1.3.4",lines[0])
+        self.assertIn("v1.3.5",lines[0])
         self.assertEqual(len(lines),71)
         for n,line in enumerate(lines[3:-1],1):
             self.assertEqual(len(line.split("\t")),6)
