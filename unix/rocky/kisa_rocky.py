@@ -285,14 +285,16 @@ def locks_tmout(line):
     if "TMOUT" not in line:
         return False
     # Keep quotes until separators, reserved words and assignment prefixes are identified.
-    tokens = re.findall(r"""[;&|()]+|(?:[^\s;&|()'"\\]|\\.?|'[^']*'?|"(?:[^"\\]|\\.?)*"?)+""", line)
+    tokens = re.findall(r"""[;&|()]+|(?:[^ \t\r\n;&|()'"\\]|\\.?|'[^']*'?|"(?:[^"\\]|\\.?)*"?)+""", line)
     try:
         for separator, group in itertools.groupby(tokens, lambda w: w[0] in ";&|()"):
             if separator:
                 continue
             group = itertools.dropwhile(lambda w: w in ("{", "if", "then", "else", "do", "!"), group)
             group = itertools.dropwhile(lambda w: re.match(r"[a-zA-Z_][a-zA-Z_0-9]*=", w), group)
-            words = iter(shlex.split(" ".join(group)))
+            # Read lazily so an incomplete tail cannot hide an earlier declaration.
+            words = shlex.shlex(" ".join(group), posix=True)
+            words.whitespace_split = True
             command = next(words, None)
             while command in ("builtin", "command"):
                 command = next(words, None)
