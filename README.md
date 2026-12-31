@@ -8,6 +8,7 @@
 | --- | --- | --- | --- |
 | 유닉스 · Rocky Linux 10 | [kisa_rocky.py](unix/rocky/kisa_rocky.py) | [운영 절차](unix/rocky/README.md) | 진단 v1.1은 Rocky 10.3에서 확인했다. v1.2 이후 변경과 조치는 Python 3.12 모의 환경에서 검사했다. |
 | PC · macOS | [kisa_macos.py](pc/macos/kisa_macos.py) | 없음 | [자체 기준 8개와 사용법](pc/macos/README.md) |
+| PC · Windows 10/11 | [kisa_windows.ps1](pc/windows/kisa_windows.ps1) | 없음 | [KISA PC 18개와 사용법](pc/windows/README.md) · Windows 11 실기 및 10/11 모의 검사 |
 
 진단기는 수집 전에 운영체제를 확인한다. 아래 자료는 Rocky Linux용이다.
 
@@ -62,9 +63,25 @@ if ($LASTEXITCODE -ne 0) { throw '진단 미완료' }
 
 v1.2부터 첫 주석에 서버명을 넣지 않는다. 추가 근거는 건수와 제한된 정책값만 제시하며 계정명·후보 경로·주소·패키지명·배너 원문·로그 본문을 싣지 않는다. v1.3은 U-66에 드롭인과 로그별 설정을 추가했다. TSV 자체로 보안 상태를 유추할 수 있다. 보고서·서버 정보·로그·백업·인증 정보는 저장소나 PR에 남기지 않는다.
 
+## Windows 10/11에서 이 PC 진단하기
+
+점검할 사용자의 기본 Windows PowerShell 5.1에서 저장소 최상위로 이동해 실행한다. Windows Server는 제외한다. [결과 저장 방법과 항목별 확인 절차](pc/windows/README.md)를 참고한다.
+
+```powershell
+.\pc\windows\kisa_windows.ps1
+```
+
+KISA 2026년 가이드 PC 분야(553~592쪽)의 18개 항목을 점검한다. PC-01~18과 마지막 집계 합계를 확인한다.
+
 ## 오프라인 회귀 검사
 
-전체 검사는 리눅스에서 관리자 권한 없이 저장소 최상위에서 실행한다. 별도의 서버가 필요 없다. [macOS 진단기 검사](pc/macos/README.md#오프라인-검사)는 macOS와 리눅스에서 모두 실행할 수 있다.
+Windows PowerShell 5.1에서 모의 데이터로 PC 판정과 출력 형식을 검사한다.
+
+```powershell
+powershell.exe -NoProfile -File tests/test_windows.ps1
+```
+
+Python 검사는 리눅스에서 관리자 권한 없이 저장소 최상위에서 실행한다. 별도의 서버가 필요 없다. [macOS 진단기 검사](pc/macos/README.md#오프라인-검사)는 macOS와 리눅스에서 모두 실행할 수 있다.
 
 ```bash
 python3 -I -B -m unittest discover -s tests
