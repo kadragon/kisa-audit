@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 from contextlib import redirect_stdout
 
 src = Path(__file__).resolve().parents[1] / "unix/rocky/hardening/harden.py"
@@ -98,6 +98,7 @@ class Controls(unittest.TestCase):
         self.build(name).apply(True)
         self.assertEqual(before, self.snapshot())
         self.assertFalse(h.path(h.STORE).exists())
+        self.assertNotIn(call("systemctl", "reload", "sshd"), self.commands.call_args_list)
         self.build(name).apply(False)
         changed = self.snapshot()
         self.assertNotEqual(before, changed)
@@ -105,7 +106,9 @@ class Controls(unittest.TestCase):
         self.assertEqual(changed, self.snapshot())
         token, = list(h.path(h.STORE).iterdir())
         self.assertEqual(token.stat().st_mode & 0o777, 0o700)
-        self.assertNotIn("PRIVATE", (token / "backup.json").read_text())
+        backup = token / "backup.json"
+        self.assertEqual(backup.stat().st_mode & 0o7777, 0o600)
+        self.assertNotIn("PRIVATE", backup.read_text())
         h.restore(token.name, True)
         self.assertEqual(changed, self.snapshot())
         h.restore(token.name)
@@ -124,7 +127,10 @@ class Controls(unittest.TestCase):
         changed = self.cycle("ssh")
         self.assertTrue(changed[str(self.root / h.SSH)][0].startswith(b"PermitRootLogin no"))
         contexts = {c.args[-1] for c in self.commands.call_args_list if c.args[:2] == ("sshd", "-T")}
-        self.assertEqual(len(contexts), 4)
+        self.assertEqual(contexts, {
+            f"user={user},addr={addr},host={addr}"
+            for user in ("root", self.args.admin) for addr in (self.args.address, "192.0.2.1")
+        })
 
     def test_ssh_effective_mismatch(self):
         self.put(h.SSH, "PermitRootLogin yes\n")
@@ -193,11 +199,15 @@ class Controls(unittest.TestCase):
             self.build("pam")
 
     def test_audit(self):
-        self.put("etc/audit/auditd.conf", "max_log_file = 8\nnum_logs = 5\nmax_log_file_action = ROTATE\n")
+        conf = self.put("etc/audit/auditd.conf", "max_log_file = 8\nnum_logs = 5\nmax_log_file_action = ROTATE\n")
         self.put("etc/audit/rules.d/10-base.rules", "-D\n")
-        with patch.object(h, "audit_rules", return_value=["-w /etc/passwd -p wa -k kisa_changes",
-                                                         "-a always,exit -F arch=b64 -S adjtimex -k kisa_time"]):
-            self.cycle("auditd")
+        rules = ["-w /etc/passwd -p wa -k kisa_changes", "-a always,exit -F arch=b64 -S adjtimex -k kisa_time"]
+        with patch.object(h, "audit_rules", return_value=rules):
+            changed = self.cycle("auditd")
+            self.assertCountEqual(changed[str(conf)][0].splitlines(), [
+                b"max_log_file = 64", b"num_logs = 10", b"max_log_file_action = ROTATE",
+            ])
+            self.assertEqual(changed[str(self.root / h.RULES)][0].decode().splitlines(), rules)
             self.assertEqual(self.live, ["-w /other -p wa -k other"])
             self.put("etc/audit/rules.d/99.rules", "-e 2")
             with self.assertRaises(h.Stop):
@@ -216,8 +226,17 @@ class Controls(unittest.TestCase):
         self.delay = True
         changed = self.cycle("log-retention")
         rotated = changed[str(self.root / h.ROTATE)][0]
-        self.assertIn(b"/var/log/maillog /var/log/spooler {", rotated)
+        original, managed = rotated.decode().split("# KISA selected logs\n")
+        tail = ["sharedscripts", "postrotate", "/usr/bin/systemctl kill -s HUP rsyslog.service", "endscript", "}"]
+        self.assertEqual(h.active(original), ["/var/log/maillog /var/log/spooler {", *tail])
+        self.assertEqual(h.active(managed), [
+            "/var/log/messages /var/log/secure /var/log/cron {",
+            "weekly", "rotate 53", "compress", "delaycompress", "create 0600 root root", *tail,
+        ])
         self.assertEqual(rotated.count(b"rotate 53"), 1)
+        self.assertEqual(changed[str(self.root / h.DROP)][0].splitlines(), [
+            b"[Journal]", b"Storage=persistent", b"SystemMaxUse=2G",
+        ])
         self.assertEqual(self.restarts, 2)  # recovery and restore
         sent = [c.args[-1] for c in self.commands.call_args_list if c.args[0] == "logger"]
         self.assertEqual(len(set(sent)), 9)
