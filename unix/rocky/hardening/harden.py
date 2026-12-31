@@ -72,7 +72,7 @@ def path(name):
 def read(name):
     p = path(name)
     require(p.stat().st_size <= 1024 * 1024 and not p.stat().st_mode & 0o022)
-    return p.read_text(encoding="utf-8")
+    return p.read_bytes().decode("utf-8")
 
 
 def files(directory, pattern):
@@ -313,6 +313,18 @@ MATCH = "etc/ssh/kisa-admin.conf"
 INCLUDE = "Include /" + MATCH
 BANNER = "Banner /" + NOTICE
 WARNING = "WARNING: Authorized access only. Unauthorized access is prohibited and may be monitored.\n"
+STOCK_NOTICE = "\\S\nKernel \\r on \\m\n"
+
+
+def check_console():
+    fragments = list(files("etc/issue.d", "*.issue"))
+    if fragments:
+        # Inspect the packaged link itself. Never traverse it or edit its generated target.
+        require(fragments == ["etc/issue.d/cockpit.issue"])
+        for link, target in ((ROOT / fragments[0], "../../run/cockpit/issue"),
+                             (path("run/cockpit") / "issue", "active.issue")):
+            require(link.lstat().st_uid == OWNER and link.is_symlink() and os.readlink(link) == target)
+        require(read("run/cockpit/active.issue") == "Web console: https://localhost:9090/\n\n")
 
 
 def ssh_values(config, user, addr):
@@ -348,9 +360,12 @@ def ssh(plan, args):
         require(all(s == BANNER for s in lines if re.match(r"(?i)^banner\b", s)))
         if BANNER not in lines:
             conf = BANNER + "\n" + conf
-        plan.config(NOTICE, WARNING, 0o644, new=not path(NOTICE).exists())
-        plan.config("etc/issue", WARNING, 0o644, new=not path("etc/issue").exists())
-        require(not list(files("etc/issue.d", "*.issue")))
+        check_console()
+        for name, stock in ((NOTICE, STOCK_NOTICE), ("etc/issue", STOCK_NOTICE + "\n")):
+            plan.config(name, WARNING, 0o644, new=not path(name).exists())
+            if name in plan.items:
+                old = plan.items[name][0]
+                require(old is None or old["text"] in ("", stock), "Review existing notice first")
         for name, limit in (("wtmp", 0o644), ("lastlog", 0o644), ("btmp", 0o640)):
             if path("var/log/" + name).exists():
                 plan.limit("var/log/" + name, limit)
@@ -384,6 +399,8 @@ def ssh(plan, args):
                         baseline.get("pubkeyauthentication") == "yes", "Check key access or MFA first")
 
     def check(candidate):
+        if banner:
+            check_console()
         run("sshd", "-t", *(("-f", candidate) if candidate else ()))
         for context, baseline in before.items():
             values = ssh_values(candidate, *context)
@@ -526,6 +543,17 @@ def audit_rules():
     result = []
     for item in watches.split():
         name = "/etc/" + item.rstrip("/")
+        if item == "firewalld/":
+            directory = path("etc/firewalld")
+            if not directory.exists():
+                packages = run("rpm", "-qa", "--queryformat", "%{NAME}\\n").splitlines()
+                require("audit" in packages and not {"firewalld", "firewalld-filesystem"}.intersection(packages))
+                for query in ("list-unit-files", "list-units"):
+                    units = run("systemctl", query, "--type=service", "--all", "--no-legend", "--plain").split()
+                    require("auditd.service" in units and "firewalld.service" not in units)
+                print("No firewalld installation detected; /etc/firewalld is not watched")
+                continue
+            require(directory.is_dir())
         require((ROOT / name[1:]).exists())
         result.append(f"-w {name} -p wa -k kisa_changes")
     for arch in ("b64", "b32"):
@@ -612,13 +640,24 @@ def rotation(text):
             all(re.fullmatch("/var/log/[a-zA-Z0-9_.-]+", s) for s in names))
     rest = [s for s in names if s not in HEADER.split()]
     require(rest and set(HEADER.split()) <= set(names))
-    lines = active(body)
+    # Parse the literal hook, without stripping shell metacharacters as comments.
+    lines = []
+    in_hook = False
+    for raw in body.split("\n"):
+        line = raw.strip(" \t")
+        if not in_hook and not line.startswith("postrotate"):
+            line = line.partition("#")[0].rstrip(" \t")
+        if line:
+            lines.append(line)
+        if line in ("postrotate", "endscript"):
+            in_hook = line == "postrotate"
     require(lines[-1:] == ["}"] and lines.count("postrotate") == 1)
     index = lines.index("postrotate")
     require(set(lines[:index]) <= {"missingok", "sharedscripts", "notifempty"} and
             lines[index+2:] == ["endscript", "}"])
-    require(re.fullmatch(r"(?:/usr/bin/|/bin/)?systemctl kill -s HUP rsyslog\.service"
-                         r"(?:\s*>\s*/dev/null 2>&1)?(?: \|\| true)?", lines[index+1]))
+    require(lines[index+1] == "/usr/bin/systemctl reload rsyslog.service >/dev/null 2>&1 || true"
+            or re.fullmatch(r"(?:/usr/bin/|/bin/)?systemctl kill -s HUP rsyslog\.service"
+                            r"(?:[ \t]*>[ \t]*/dev/null 2>&1)?(?: \|\| true)?", lines[index+1]))
     body = body.strip("\n") + "\n"
     return (MARKER + " ".join(rest) + " {\n" + body +
             "# KISA selected logs\n" + HEADER + " {\n" + POLICY + body)
