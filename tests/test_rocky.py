@@ -58,11 +58,16 @@ class RockyTests(unittest.TestCase):
             "/etc/pam.d/password-auth": ["password optional pam_pwhistory.so conf=/PRIVATE",
                                          "password sufficient pam_unix.so remember=PRIVATE"],
         }
-        for shadow, state, expected in [
-                ({"PRIVATE":("modern","0","90"),"daemon":("modern","1","91")},audit.BAD,"최소 1일 이탈 1개, 최대 90일 이탈 1개"),
-                ({"PRIVATE":("modern","5","4")},audit.BAD,"최소>최대 1개"),
-                ({"PRIVATE":("modern","1","90")},audit.ASK,"shadow 누락 1개"),
-                (PermissionError,audit.ASK,"사용일 조회 제한")]:
+        complete = {"PRIVATE": ("modern","1","90"), "daemon": ("modern","1","90"), "locked": ("locked","","")}
+        for shadow, state, expected, separated, storage in [
+                ({"PRIVATE":("modern","0","90"),"daemon":("modern","1","91")}, audit.BAD,
+                 "최소 1일 이탈 1개, 최대 90일 이탈 1개", audit.BAD, audit.OK),
+                ({"PRIVATE":("modern","5","4")}, audit.BAD, "최소>최대 1개", audit.BAD, audit.OK),
+                ({"PRIVATE":("modern","1","90")}, audit.ASK, "shadow 누락 1개", audit.BAD, audit.OK),
+                (complete, audit.ASK, "shadow 누락 0개", audit.OK, audit.OK),
+                (dict(complete, daemon=("empty","1","90")), audit.ASK, "shadow 누락 0개", audit.BAD, audit.ASK),
+                (dict(complete, daemon=("review","1","90")), audit.ASK, "shadow 누락 0개", audit.OK, audit.ASK),
+                (PermissionError, audit.ASK, "사용일 조회 제한", audit.ASK, audit.ASK)]:
             audit.results.clear()
             with patch.object(audit, "active", side_effect=lambda p: data[str(p)]), \
                     patch.object(Path,"glob",return_value=[]), \
@@ -71,6 +76,10 @@ class RockyTests(unittest.TestCase):
                 audit.attempt([2,4,13], audit.passwords)
             result, text = audit.results[2]
             self.assertEqual(result,state)
+            self.assertEqual(audit.results[4][0], separated)
+            self.assertEqual(audit.results[13][0], storage)
+            for number in (4, 13):
+                self.assertNotIn("PRIVATE", audit.results[number][1])
             for part in (expected,"PASS_MIN_DAYS=1","PASS_MAX_DAYS=90","minlen=14","minclass=3",
                          "ucredit=-1","remember=6","enforce_for_root=yes","optional,별도 설정"):
                 self.assertIn(part,text)
@@ -214,7 +223,9 @@ class RockyTests(unittest.TestCase):
                 patch.object(Path, "lstat", lookup), \
                 patch.multiple(audit,create=True,uids={0},local_groups={0}):
             audit.files()
-        self.assertEqual(calls.call_count,6)
+        self.assertCountEqual([c.args[0] for c in calls.call_args_list], [
+            "/dev", "/var/log", "/etc", "/usr/lib/systemd/system", "/usr/bin", "/usr/sbin",
+        ])
 
     def test_file_categories(self):
         self.scan({"wtmp":(0o664,0,0), "PRIVATE":(0o600,7,0)})
@@ -245,8 +256,13 @@ class RockyTests(unittest.TestCase):
     def test_firewall_scope(self):
         responses = ["PRIVATE\n  interfaces: PRIVATE", "rule service name=PRIVATE accept\nrule source address=PRIVATE accept",
                      "", "PRIVATE", "PRIVATE", "80/tcp", PermissionError, "target: ACCEPT", "target: default"]
-        with patch.object(audit,"cmd",side_effect=responses):
+        with patch.object(audit,"cmd",side_effect=responses) as cmd:
             audit.firewall()
+        expected = [("firewall-cmd", "--get-active-zones")]
+        for option in ("--list-rich-rules", "--list-services", "--list-ports", "--list-all"):
+            expected.append(("firewall-cmd", "--zone=PRIVATE", option))
+            expected.append(("firewall-cmd", "--permanent", "--zone=PRIVATE", option))
+        self.assertEqual([c.args for c in cmd.call_args_list], expected)
         self.check_manual(28,"ACCEPT 대상 1","서비스 1, 포트 1","출발지 미명시 허용 1","차이 2건","조회 제한 1건")
 
     def test_cache_only(self):
@@ -293,14 +309,25 @@ class RockyTests(unittest.TestCase):
     def test_rotation_overrides(self):
         with tempfile.TemporaryDirectory() as tmp:
             drop = Path(tmp)/"90-private.conf"
+            runtime = Path(tmp)/"run"/drop.name
+            runtime.parent.mkdir()
+            runtime.write_text("[Journal]\nStorage=volatile\n")
+            directories = {
+                Path("/run/systemd/journald.conf.d"): [runtime],
+                Path("/etc/systemd/journald.conf.d"): [drop],
+            }
             drop.write_text("[Journal]\nStorage=persistent\nSystemMaxUse=2G\n")
             rows = [[], ["[Journal]", "Storage=volatile"], ["weekly", "rotate 4", "include /etc/logrotate.d"],
                     ["/var/log/PRIVATE {", "rotate 8", "}", "/var/log/messages", "/var/log/secure /var/log/cron {",
                      "weekly", "rotate 53", "postrotate", "rotate 99", "endscript", "}"], audit.active(drop)]
             data = dict(zip(["/etc/rsyslog.conf", "/etc/systemd/journald.conf", "/etc/logrotate.conf",
                              "/etc/logrotate.d/rsyslog", drop], rows))
-            with patch.object(Path, "iterdir", return_value=[drop]), patch.object(audit, "settings", side_effect=data.__getitem__):
+            data[runtime] = audit.active(runtime)
+            with patch.object(Path, "iterdir", lambda p: iter(directories.get(p, []))), \
+                    patch.object(audit, "settings", side_effect=data.__getitem__):
                 audit.log_policy(set())
+                del directories[Path("/etc/systemd/journald.conf.d")]
+                self.assertEqual(audit.journal_policy([]), ("volatile", 0, 1))
             self.check_manual(66, "전역 순환=weekly, rotate=4", "Storage=persistent", "드롭인 1개",
                               "messages=weekly, rotate=53", "secure=weekly, rotate=53", "cron=weekly, rotate=53")
             self.assertNotIn("rotate=99", audit.results[66][1])
@@ -445,9 +472,10 @@ class RockyTests(unittest.TestCase):
                          "public\n  interfaces: eth0", "", "", "  target: default",
                          'rule family="ipv4" source address="192.0.2.1/32" service name="ssh" accept',
                          "permitrootlogin "+decision]
-            with patch.object(audit, "cmd", side_effect=responses), \
+            with patch.object(audit, "cmd", side_effect=responses) as cmd, \
                     patch.object(Path, "is_file", return_value=True), \
                     patch.object(Path, "stat", return_value=SimpleNamespace(st_size=512)):
                 audit.ssh_policy()
+            cmd.assert_any_call("sshd", "-T", "-C", "user=root,addr=192.0.2.1,host=192.0.2.1")
             self.assertEqual(audit.results[1][0], expected)
             self.assertEqual(audit.results[62][0], audit.BAD)
