@@ -413,18 +413,30 @@ class RockyTests(unittest.TestCase):
             self.assertEqual(audit.results[3][0], expected)
 
     def test_cron(self):
-        for mode, expected in [(0o750, audit.OK), (0o4750, audit.BAD), (0o751, audit.BAD)]:
+        config = Path("/etc/cron.d/job")
+        script = Path("/etc/cron.daily/job")
+        entries = {config.parent: [config], script.parent: [script]}
+        for command, config_mode, script_mode, expected in [
+                (0o750, 0o640, 0o755, audit.OK),
+                (0o4750, 0o640, 0o755, audit.BAD),
+                (0o751, 0o640, 0o755, audit.BAD),
+                (0o750, 0o644, 0o755, audit.BAD),
+                (0o750, 0o640, 0o775, audit.BAD)]:
             audit.results.clear()
             def lookup(p):
-                bits = mode if str(p).startswith("/usr/bin/") else 0o640
+                if p.parent == Path("/usr/bin"):
+                    bits = command
+                else:
+                    bits = {config: config_mode, script: script_mode}.get(p, 0o640)
                 return SimpleNamespace(st_mode=0o100000 | bits, st_uid=0)
 
-            with patch.object(Path, "lstat", lookup), \
-                    patch.object(Path, "is_dir", return_value=False), \
+            with self.subTest(command=command, config=config_mode, script=script_mode), \
+                    patch.object(Path, "lstat", lookup), \
+                    patch.object(Path, "is_dir", lambda p: p in entries), \
                     patch.object(Path, "is_symlink", return_value=False), \
-                    patch.object(Path, "iterdir", return_value=[]):
+                    patch.object(Path, "iterdir", lambda p: iter(entries.get(p, []))):
                 audit.cron()
-            self.assertEqual(audit.results[37][0], expected)
+                self.assertEqual(audit.results[37][0], expected)
 
     def test_ssh_match_and_motd(self):
         for decision, expected in [("no", audit.OK), ("yes", audit.BAD)]:
