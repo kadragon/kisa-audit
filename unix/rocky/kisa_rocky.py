@@ -18,7 +18,7 @@ import stat
 import subprocess
 import sys
 
-VERSION = "1.3.3"
+VERSION = "1.3.4"
 LEVELS = "상상상상상상하중하중하하중상상상상상상상상상상상상상상상하중중중하상상상상상상상상상상상상상상중상상중중하중중하중중상중상하중상중중중"
 PAGES = list(map(int, "12 15 21 25 27 29 31 32 33 34 35 36 37 39 40 41 42 44 45 46 48 49 50 51 52 53 54 56 61 62 65 66 67 68 70 77 80 83 86 89 93 96 99 102 105 111 113 116 118 121 122 124 127 131 134 135 139 141 143 145 148 150 159 160 164 166 171".split()))
 TITLES = """root 원격 로그인|암호 정책|실패 잠금|암호 분리 저장|UID 0|su 그룹 제한|계정 필요성|관리 그룹|그룹 필요성|UID 중복|로그인 셸|유휴 종료|암호 저장 방식
@@ -748,8 +748,12 @@ def patch():
                        stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=45, text=True, errors="replace")
     detail = {0:"캐시상 대기 없음",100:"캐시상 대기 있음"}.get(p.returncode,"캐시 조회 실패")
     if p.returncode == 100:
-        packages = {s.split()[0] for s in p.stdout.splitlines()
-                    if len(s.split()) == 3 and re.fullmatch(r"[\w+.-]+\.[\w]+",s.split()[0])}
+        packages = set()
+        for line in p.stdout.splitlines():
+            # DNF indents the installed package beneath its replacement.
+            fields = line.split()
+            if len(fields) == 3 and not line[0].isspace() and re.fullmatch(r"[\w+.-]+\.[\w]+", fields[0]):
+                packages.add(fields[0])
         kernel = sum(name.startswith(("kernel.", "kernel-")) for name in packages)
         detail += f", 식별 패키지 {len(packages)}개 중 커널 계열 {kernel}개"
     try:
