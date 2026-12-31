@@ -140,18 +140,26 @@ class Controls(unittest.TestCase):
 
     def test_banner(self):
         self.put(h.SSH)
-        self.put(h.NOTICE)
-        self.put("etc/issue")
-        self.put("var/log/wtmp", "PRIVATE", 0o664)
-        self.put("var/log/btmp", "PRIVATE", 0o644)
-        self.cycle("login-banner")
+        remote = self.put(h.NOTICE, "Old notice")
+        local = self.put("etc/issue", "Old notice")
+        wtmp = self.put("var/log/wtmp", "PRIVATE", 0o664)
+        lastlog = self.put("var/log/lastlog", "PRIVATE", 0o664)
+        btmp = self.put("var/log/btmp", "PRIVATE", 0o644)
+        changed = self.cycle("login-banner")
+        for notice in (remote, local):
+            self.assertEqual(changed[str(notice)][0], h.WARNING.encode())
+        for log, mode in ((wtmp, 0o644), (lastlog, 0o644), (btmp, 0o640)):
+            self.assertEqual(changed[str(log)], (b"PRIVATE", mode))
 
     def test_permissions(self):
-        self.put("etc/rsyslog.conf")
-        self.put("usr/bin/crontab", "PRIVATE", 0o4755)
+        rsyslog = self.put("etc/rsyslog.conf")
+        command = self.put("usr/bin/crontab", "PRIVATE", 0o4755)
         script = self.put("etc/cron.daily/job", "PRIVATE", 0o775)
         tab = self.put("etc/crontab", "* * * * * root true")
         changed = self.cycle("permissions")
+        self.assertEqual(changed[str(rsyslog)][1], 0o640)
+        self.assertEqual(changed[str(command)], (b"PRIVATE", 0o750))
+        self.assertEqual(changed[str(tab)][1], 0o640)
         self.assertEqual(changed[str(script)][1], 0o755)
         tab.write_text("* * * * * nobody true")
         with self.assertRaises(h.Stop):
