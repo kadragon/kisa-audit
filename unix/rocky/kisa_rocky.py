@@ -17,7 +17,7 @@ import stat
 import subprocess
 import sys
 
-VERSION = "1.1"
+VERSION = "1.2"
 LEVELS = "상상상상상상하중하중하하중상상상상상상상상상상상상상상상하중중중하상상상상상상상상상상상상상상중상상중중하중중하중중상중상하중상중중중"
 PAGES = list(map(int, "12 15 21 25 27 29 31 32 33 34 35 36 37 39 40 41 42 44 45 46 48 49 50 51 52 53 54 56 61 62 65 66 67 68 70 77 80 83 86 89 93 96 99 102 105 111 113 116 118 121 122 124 127 131 134 135 139 141 143 145 148 150 159 160 164 166 171".split()))
 TITLES = """root 원격 로그인|암호 정책|실패 잠금|암호 분리 저장|UID 0|su 그룹 제한|계정 필요성|관리 그룹|그룹 필요성|UID 중복|로그인 셸|유휴 종료|암호 저장 방식
@@ -86,15 +86,38 @@ def attempt(key, fn, *args):
                 manual(n, f"조회 제한 {type(e).__name__} · 관리자 실행 또는 구성 확인")
 
 
+def settings(path):
+    try:
+        return active(path)
+    except OSError:
+        return None
+
+
 def accounts():
     uid = collections.Counter(u.pw_uid for u in users)
     test(5, uid[0] == 1 and any(u.pw_name == "root" and u.pw_uid == 0 for u in users),
          f"UID 0 계정 {uid[0]}개")
     test(10, max(uid.values()) == 1, f"중복 UID {sum(v>1 for v in uid.values())}개")
-    manual(7, f"로컬 계정 {len(users)}개 · 사용 목적 대조")
-    manual(8, f"wheel 명시적 멤버 {len(grp.getgrnam('wheel').gr_mem)}명 · 승인 명단 대조")
-    manual(9, f"멤버·기본 사용자 없는 로컬 그룹 {sum(not g.gr_mem and g.gr_gid not in gids for g in groups)}개 · 파일 소유 용도 확인")
-    manual(11, f"로그인 가능 셸 {len(interactive)}개, UID 1~999 중 {sum(0 < u.pw_uid < 1000 for u in interactive)}개 · 계정 용도 확인")
+    local = {u.pw_name for u in users}
+    login = {u.pw_name for u in interactive}
+    high = [u for u in users if u.pw_uid >= 1000 and u.pw_uid != 65534]
+    manual(7, f"로컬 계정 {len(users)}개, UID 1000 이상(65534 제외) {len(high)}개 중 "
+           f"로그인 셸 {sum(u.pw_name in login for u in high)}개, 설명 없음 {sum(not u.pw_gecos for u in high)}개 · 재직·사용 목적 대조")
+    admin = []
+    for name in ("wheel", "root"):
+        matches = [g for g in groups if g.gr_name == name]
+        explicit = {m for g in matches for m in g.gr_mem}
+        primary = {u.pw_name for u in users if any(u.pw_gid == g.gr_gid for g in matches)}
+        admin.append(f"{name} 그룹 {len(matches)}개, 명시 {len(explicit)}, 기본 {len(primary)}, "
+                     f"로그인 셸 {len((explicit | primary) & login)}, 로컬 미등록 {len(explicit-local)}")
+    manual(8, " / ".join(admin) + " · 관리 권한 승인 대조")
+    unused = [g for g in groups if not g.gr_mem and g.gr_gid not in gids]
+    manual(9, f"멤버·기본 사용자 없는 그룹 {len(unused)}개 중 GID 1000 이상 {sum(g.gr_gid>=1000 for g in unused)}개, "
+           f"로컬 미등록 멤버 포함 그룹 {sum(bool(set(g.gr_mem)-local) for g in groups)}개 · 외부 계정·파일 소유 용도 확인")
+    shells = settings("/etc/shells")
+    unlisted = sum(u.pw_shell not in shells for u in interactive) if shells is not None else "미확인"
+    manual(11, f"로그인 후보 {len(interactive)}개, UID 1~999 중 {sum(0 < u.pw_uid < 1000 for u in interactive)}개, "
+           f"빈 셸 {sum(not u.pw_shell for u in interactive)}개, 등록 목록 외 {unlisted}개 · 서비스 용도 확인")
     su = [s.split() for s in active("/etc/pam.d/su") if s.startswith("auth")]
     wheel = [i for i,r in enumerate(su) if r[1:3] in (["required","pam_wheel.so"],["requisite","pam_wheel.so"])
              and set(r[3:]) <= {"group=wheel","debug","use_uid"} and "group=wheel" in r]
@@ -107,7 +130,59 @@ def accounts():
         f"su wheel 필수 경로={safe}, su-l 위임={delegate==[['auth','include','su']]}")
 
 
-def passwords():
+def policy_values(lines, keys):
+    # Only display recognized numeric settings. Never copy arbitrary module arguments.
+    values = {}
+    for line in lines:
+        key, sep, value = map(str.strip, line.partition("="))
+        if key in keys:
+            values[key] = value if re.fullmatch(r"-?[0-9]{1,6}", value) else "?"
+        elif key == "enforce_for_root" and not sep:
+            values[key] = "yes"
+    return values
+
+
+def password_policy():
+    evidence = []
+    defaults = settings("/etc/login.defs")
+    for key in ("PASS_MIN_DAYS", "PASS_MAX_DAYS"):
+        rows = [s.split() for s in defaults or [] if s.split()[0] == key]
+        valid = len(rows) == 1 and len(rows[0]) == 2 and re.fullmatch("[0-9]{1,6}", rows[0][1])
+        evidence.append(f"{key}={rows[0][1] if valid else '?'}")
+    modules = {
+        "pam_pwquality.so": ("minlen", "minclass", "dcredit", "ucredit", "lcredit", "ocredit", "enforcing"),
+        "pam_pwhistory.so": ("remember",),
+        "pam_unix.so": ("remember",),
+    }
+    config = {}
+    for module, name in (("pam_pwquality.so", "pwquality"), ("pam_pwhistory.so", "pwhistory")):
+        path = Path("/etc/security") / (name + ".conf")
+        paths = []
+        if name == "pwquality":
+            paths = sorted(path.with_suffix(".conf.d").glob("*.conf"))
+        lines = [settings(p) for p in [*paths, path]]
+        config[module] = policy_values((s for group in lines for s in group or []), modules[module])
+        if None in lines:
+            evidence.append(f"{name} 설정 일부 미확인")
+    for name in ("system-auth", "password-auth"):
+        stack = settings("/etc/pam.d/" + name)
+        found = []
+        for line in stack or []:
+            row = line.split()
+            if len(row) < 3 or row[0] != "password" or row[2] not in modules:
+                continue
+            module, args = row[2], row[3:]
+            control = row[1] if row[1] in ("required", "requisite", "sufficient", "optional") else "?"
+            custom = any(a.startswith("conf=") for a in args)
+            values = {} if custom else config.get(module, {}).copy()
+            values.update(policy_values(args, modules[module]))
+            opts = ",".join(f"{k}={v}" for k,v in values.items())
+            found.append(f"{module[4:-3]}({control},{'별도 설정,' if custom else ''}{opts or '명시값 없음'})")
+        evidence.append(name + " " + (" ".join(found) or ("조회 제한" if stack is None else "표준 모듈 미검출")))
+    return " · ".join(evidence)
+
+
+def shadow_fields():
     # Never retain hashes or emit account names.
     fields = {}
     with open("/etc/shadow") as stream:
@@ -116,17 +191,35 @@ def passwords():
             kind = ("locked" if secret.startswith(("!", "*")) else
                     "empty" if not secret else "modern" if secret.startswith(("$5$", "$6$", "$y$")) else "review")
             fields[name] = kind, low, high
+    return fields
+
+
+def passwords():
+    try:
+        fields = shadow_fields()
+    except (OSError, ValueError):
+        manual(2, "shadow 사용일 조회 제한 · " + password_policy())
+        raise
     test(4, all(u.pw_passwd == "x" and u.pw_name in fields for u in users) and
          all(v[0] != "empty" for v in fields.values()), "로컬 passwd 참조 및 shadow 빈 값 검사")
     count = collections.Counter(v[0] for v in fields.values())
     put(13, ASK if count["review"] or count["empty"] else OK,
         f"SHA-2 또는 yescrypt {count['modern']}개, 잠금 {count['locked']}개, 기타 {count['review']+count['empty']}개")
-    live = [fields[u.pw_name] for u in interactive if fields[u.pw_name][0] != "locked"]
-    drift = sum(not (lo.isdigit() and hi.isdigit() and 1 <= int(lo) <= int(hi) <= 90)
-                for _,lo,hi in live)
-    pam = active("/etc/pam.d/system-auth")
-    history = any("pam_pwhistory.so" in s for s in pam)
-    put(2, BAD if drift else ASK, f"로그인 계정 중 최소 1일·최대 90일 이탈 {drift}개, pwhistory={history} · 조합·재사용 별도 확인")
+    live = [fields[u.pw_name] for u in interactive if u.pw_name in fields and fields[u.pw_name][0] != "locked"]
+    def days(value):
+        return int(value) if re.fullmatch("[0-9]{1,9}", value) else None
+    ages = [(days(lo), days(hi)) for _,lo,hi in live]
+    low = sum(lo is None or lo < 1 for lo,_ in ages)
+    high = sum(hi is None or not 1 <= hi <= 90 for _,hi in ages)
+    reversed_age = sum(lo > hi for lo,hi in ages if None not in (lo,hi))
+    missing = sum(u.pw_name not in fields for u in interactive)
+    def span(values):
+        known = [v for v in values if v is not None]
+        return f"{min(known)}~{max(known)}" if known else "?"
+    put(2, BAD if low or high or reversed_age else ASK,
+        f"잠금 제외 로그인 후보 {len(live)}개, shadow 누락 {missing}개, "
+        f"설정 최소일 {span(lo for lo,_ in ages)}, 최대일 {span(hi for _,hi in ages)}, 최소 1일 이탈 {low}개, "
+        f"최대 90일 이탈 {high}개, 최소>최대 {reversed_age}개 · {password_policy()} · 조합·재사용 적용 경로 확인")
 
 
 def lockout():
@@ -187,11 +280,26 @@ def homes():
 
 def defaults():
     profile = [Path("/etc/profile"),Path("/etc/bashrc"),*Path("/etc/profile.d").glob("*.sh")]
-    times = [v for p in profile if p.is_file() for l in active(p) for v in re.findall(r"\bTMOUT=(\d+)",l)]
-    manual(12, f"전역 셸 TMOUT={times}, 실제 로그인 셸 1~600초 확인")
-    manual(14, "sudo 환경과 root 로그인 PATH가 다를 수 있어 실제 로그인 셸에서 확인")
-    um = [s.split()[1] for s in active("/etc/login.defs") if s.startswith("UMASK") and len(s.split())>1]
-    manual(30, f"login.defs {um} · PAM 및 로그인 셸의 유효값 확인")
+    sources = [settings(p) for p in profile if not p.is_symlink() and p.is_file()]
+    lines = [line for source in sources for line in source or []]
+    scope = f"전역 셸 {len(sources)-sources.count(None)}개 읽음, 누락·제외 {len(profile)-len(sources)+sources.count(None)}개"
+    times = [int(v) for line in lines for v in re.findall(r"""\bTMOUT=['"]?([0-9]{1,6})['"]?(?=[;\s]|$)""", line)]
+    locked = sum(bool(re.search(r"\breadonly\s+TMOUT\b", line)) for line in lines)
+    manual(12, f"{scope}, TMOUT 1~600초 {sum(1<=v<=600 for v in times)}건, 범위 밖 "
+           f"{sum(not 1<=v<=600 for v in times)}건, readonly {locked}건 · 로그인 적용 확인")
+    paths = [v.strip("'\"").split(":") for line in lines
+             for v in re.findall(r"(?:^|[\s;])PATH=([^;\s]*)", line)]
+    manual(14, f"{scope}, PATH 대입 {len(paths)}건, 현재·빈 경로 포함 "
+           f"{sum(any(x in ('','.','./') for x in path) for path in paths)}건, "
+           f"변수 참조 {sum(any('$' in x for x in path) for path in paths)}건 · root 로그인 순서 확인")
+    login = settings("/etc/login.defs")
+    masks = [v for line in login or [] for v in re.findall(r"^UMASK\s+([0-7]{3,4})$", line)]
+    shell = [int(v,8) for line in lines for v in re.findall(r"\bumask\s+([0-7]{3,4})(?=[;\s]|$)", line)]
+    pam = [settings("/etc/pam.d/"+name) for name in ("system-auth","password-auth")]
+    count = sum("pam_umask.so" in s.split() and s.split()[0]=="session" for stack in pam for s in stack or [])
+    manual(30, f"{scope}, login.defs UMASK={masks[0] if len(masks)==1 else '?'}, 셸 명시 {len(shell)}건 중 "
+           f"0022 비트 누락 {sum(v & 0o022 != 0o022 for v in shell)}건, pam_umask {count}건 "
+           f"(스택 미확인 {pam.count(None)}) · 실제 적용 확인")
 
 
 def files():
@@ -216,25 +324,61 @@ def files():
                 if base == "/dev":
                     counts[26] += stat.S_ISREG(s.st_mode)
                     continue
+                mode = stat.S_IMODE(s.st_mode)
+                regular = stat.S_ISREG(s.st_mode)
+                counts["entries"] += 1
+                counts["uid"] += s.st_uid not in uids
+                counts["gid"] += s.st_gid not in local_groups
                 counts[15] += s.st_uid not in uids or s.st_gid not in local_groups
-                counts[33] += name.startswith(".")
-                if not stat.S_ISREG(s.st_mode):
+                if name.startswith("."):
+                    counts[33] += 1
+                    counts["hidden_dirs"] += stat.S_ISDIR(s.st_mode)
+                    counts["hidden_exec"] += regular and bool(mode & 0o111)
+                    counts["hidden_write"] += bool(mode & 2)
+                if not regular:
                     continue
-                counts[17] += ("/systemd/system" in directory or directory.startswith("/etc/rc")) and (s.st_uid!=0 or bool(s.st_mode&2))
-                counts[23] += bool(s.st_mode & 0o6000)
-                counts[25] += bool(s.st_mode & 2)
-                if base=="/var/log" and (s.st_uid!=0 or s.st_mode & 0o7133):
-                    kind = "로그인 이력" if re.fullmatch(r"(?:btmp|wtmp|lastlog)(?:[-.].*)?",name) else "기타"
-                    logs[f"{kind} {stat.S_IMODE(s.st_mode):04o}"] += 1
+                if "/systemd/system" in directory or directory.startswith("/etc/rc"):
+                    counts["startup"] += 1
+                    counts["startup_owner"] += s.st_uid != 0
+                    counts["startup_write"] += bool(mode & 0o022)
+                    counts[17] += bool(s.st_uid or mode & 0o022)
+                if mode & 0o6000:
+                    counts[23] += 1
+                    counts["suid"] += bool(mode & 0o4000)
+                    counts["sgid"] += bool(mode & 0o2000)
+                    counts["special_write"] += bool(mode & 0o022)
+                if mode & 2:
+                    counts[25] += 1
+                    counts["exec"] += bool(mode & 0o111)
+                    counts["root"] += s.st_uid == 0
+                if base == "/var/log":
+                    counts["logs"] += 1
+                    counts["owner"] += s.st_uid != 0
+                    counts["mode"] += bool(mode & ~0o644)
+                    if s.st_uid or mode & ~0o644:
+                        counts[67] += 1
+                        kind = "로그인 이력" if re.fullmatch(r"(?:btmp|wtmp|lastlog)(?:[-.].*)?",name) else "기타"
+                        logs[f"{kind} {mode:04o}"] += 1
         if base in ("/dev","/var/log"):
             i = 26 if base=="/dev" else 67
             denied = counts["errors"]-errors
-            number = counts[26] if i==26 else sum(logs.values())
-            state = BAD if i==67 and number else ASK if number or denied else OK
-            detail = f"{dict(logs)} · root 및 0644 권한 비트 기준, 기본값 대조" if i==67 else "일반 파일"
+            number = counts[i]
+            state = ASK if number or denied else OK
+            detail = "일반 파일"
+            if i == 67:
+                state = BAD if number else ASK if denied or not counts["logs"] else OK
+                detail = (f"일반 파일 {counts['logs']}개, 비root 소유 {counts['owner']}개, 0644 외 비트 {counts['mode']}개, "
+                          f"이탈 분포 {dict(logs)} · 배포판 예외 대조")
             put(i,state,f"{base} {detail} 후보 {number}개, 조회 오류 {denied}건")
-    for i in (15,17,23,25,33):
-        manual(i, f"한정 경로 검토 후보 {counts[i]}개, 조회 오류 {counts['errors']}건 · 예외와 미포함 경로 별도 확인")
+    detail = {
+        15: f"대상 {counts['entries']}, 로컬 UID 미등록 {counts['uid']}, GID 미등록 {counts['gid']}",
+        17: f"시작 파일 {counts['startup']}, 비root 소유 {counts['startup_owner']}, 그룹·기타 쓰기 {counts['startup_write']}",
+        23: f"SUID {counts['suid']}, SGID {counts['sgid']}, 그룹·기타 쓰기 동시 허용 {counts['special_write']}",
+        25: f"전체 쓰기 중 실행 비트 {counts['exec']}, root 소유 {counts['root']}",
+        33: f"숨김 디렉터리 {counts['hidden_dirs']}, 실행 파일 {counts['hidden_exec']}, 전체 쓰기 {counts['hidden_write']}",
+    }
+    for i, evidence in detail.items():
+        manual(i, f"한정 경로 검토 후보 {counts[i]}개, {evidence}, 조회 오류 {counts['errors']}건 · 예외와 미포함 경로 확인")
 
 
 def services():
@@ -269,19 +413,83 @@ def services():
                 "관련 서비스 또는 inetd 확인 필요" if enabled else "표준 호스트 유닛·프로세스 미검출")
     ftp = [u for u in users if u.pw_name=="ftp"]
     put(55, NA if not ftp else BAD if ftp[0] in interactive else OK, f"ftp 계정 {len(ftp)}개")
+    log_policy(units)
     synced = cmd("timedatectl","show","-p","NTPSynchronized","--value")
     put(65, OK if synced=="yes" and "chronyd" in units else ASK, f"chronyd={'chronyd' in units}, NTP={synced}")
-    manual(66, f"rsyslog={'rsyslog' in units}, auditd={'auditd' in units} · 정책과 실제 수집·보존 대조")
+
+
+def log_policy(units):
+    syslog = settings("/etc/rsyslog.conf")
+    journal = settings("/etc/systemd/journald.conf")
+    rotate = settings("/etc/logrotate.conf")
+    selectors = sum(bool(re.match(r"^(?:authpriv|auth|cron|daemon|\*)[.,]", s)) for s in syslog or [])
+    storage = [v for s in journal or [] for v in re.findall(r"^Storage\s*=\s*(auto|persistent|volatile|none)$", s)]
+    limits = sum(bool(re.match(r"^(MaxRetentionSec|SystemMaxUse|RuntimeMaxUse)\s*=\s*\S",s)) for s in journal or [])
+    copies = [v for s in rotate or [] for v in re.findall(r"^rotate\s+([0-9]{1,5})$", s)]
+    interval = [s for s in rotate or [] if s in ("hourly","daily","weekly","monthly","yearly")]
+    manual(66, f"rsyslog={'rsyslog' in units}, auditd={'auditd' in units}, journald={'systemd-journald' in units}, "
+           f"기본 파일 선택자 {selectors}건, Storage={storage[0] if len(storage)==1 else '?'}, 보존·용량 지시 {limits}건, "
+           f"순환={interval[0] if len(interval)==1 else '?'}, rotate={copies[0] if len(copies)==1 else '?'}, "
+           f"기본 파일 미확인 {[syslog,journal,rotate].count(None)}개 · 추가 설정·실제 수집·보존 대조")
+
+
+def banner_text(path):
+    # Stay under /etc. Open each component relative to a pinned directory without following links.
+    parts = Path(path).relative_to("/etc").parts
+    if not parts or ".." in parts:
+        raise ValueError("banner scope")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open("/etc", flags | os.O_DIRECTORY)
+    try:
+        for component in parts[:-1]:
+            child = os.open(component, flags | os.O_DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        with os.fdopen(os.open(parts[-1], flags, dir_fd=fd), "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("banner type")
+            data = stream.read(65537)
+            if len(data) > 65536 or b"\0" in data:
+                raise ValueError("banner format")
+            return data.decode("utf-8-sig").strip()
+    finally:
+        os.close(fd)
+
+
+def banner_policy(path):
+    state, detail = ASK, "설정 미확인"
+    if path == "none":
+        detail = "미설정"
+    elif path:
+        try:
+            text = banner_text(path)
+        except FileNotFoundError:
+            detail = "파일 없음"
+        except (OSError, ValueError):
+            detail = "내용 조회 제한"
+        else:
+            warning = re.search(r"\b(?:warning|unauthori[sz]ed|authori[sz]ed (?:users|access) only|prohibited|monitored)\b"
+                                r"|경고|무단|허가된\s*사용자|접근\s*금지|불법\s*접속", text, re.I)
+            detail = ("경고 문구 후보 있음" if warning else "경고 문구 미검출") if text else "빈 파일"
+    if detail in ("미설정", "파일 없음", "빈 파일"):
+        try:
+            if cmd("systemctl","is-active","sshd") == "active":
+                state = BAD
+        except (OSError, subprocess.SubprocessError):
+            detail += " · 서비스 상태 미확인"
+    motd = Path("/etc/motd")
+    try:
+        present = motd.is_file() and motd.stat().st_size > 0
+    except OSError:
+        present = "미확인"
+    put(62, state, f"SSH 기본 Banner {detail}, MOTD 비어 있지 않음={present} · 인증 전 문안·예외 확인")
+
 
 def ssh_policy():
     def config(*args):
         return dict(s.split(" ",1) for s in cmd("sshd","-T",*args).splitlines() if " " in s)
     base = config()
-    banner = base.get("banner")
-    motd = Path("/etc/motd")
-    missing = banner=="none" and cmd("systemctl","is-active","sshd")=="active"
-    put(62, BAD if missing else ASK,
-        f"SSH 기본 Banner={'없음' if missing else '내용 확인'}, MOTD 비어 있지 않음={motd.is_file() and motd.stat().st_size>0} · 인증 전 경고 별도 확인")
+    banner_policy(base.get("banner"))
     if base["permitrootlogin"]!="no":
         return put(1,BAD,"SSH 기본 root 직접 로그인 차단 미설정")
     legacy = any(results[n][0]!=OK for n in (36,52))
@@ -361,19 +569,57 @@ def cron():
 def firewall():
     live = cmd("firewall-cmd","--get-active-zones")
     zones = [s.split()[0] for s in live.splitlines() if s and not s[0].isspace()]
-    counts = []
+    counts = collections.Counter()
     for z in zones:
-        options = ["--zone="+z,"--list-rich-rules"]
-        rules = set(cmd("firewall-cmd",*options).splitlines())
-        permanent = set(cmd("firewall-cmd","--permanent",*options).splitlines())
-        counts.append(f"rich 규칙 {len(rules)}개, 영구 일치={rules==permanent}")
-    manual(28, f"활성 영역 {len(zones)}개 {counts} · 허용 범위와 승인 목록 대조")
+        for option in ("rich-rules", "services", "ports", "target"):
+            args = ["--zone="+z, "--list-all" if option == "target" else "--list-"+option]
+            def query(*flags):
+                text = cmd("firewall-cmd", *flags, *args)
+                if option == "target":
+                    targets = re.findall(r"(?m)^\s*target:\s*(\S+)", text)
+                    if len(targets) != 1:
+                        raise ValueError("target")
+                    return set(targets)
+                return set(text.splitlines() if option == "rich-rules" else text.split())
+            try:
+                values = query()
+                counts[option] += len(values)
+                if option == "rich-rules":
+                    accepts = [s for s in values if re.search(r"\baccept\b",s)]
+                    counts["accept"] += len(accepts)
+                    counts["no_source"] += sum(not re.search(r"\bsource\s",s) for s in accepts)
+                elif option == "target":
+                    counts["open"] += values == {"ACCEPT"}
+                counts["diff"] += values != query("--permanent")
+            except (OSError, subprocess.SubprocessError, ValueError):
+                counts["errors"] += 1
+    manual(28, f"활성 영역 {len(zones)}개, ACCEPT 대상 {counts['open']}, 서비스 {counts['services']}, "
+           f"포트 {counts['ports']}, rich 규칙 {counts['rich-rules']}개 중 허용 {counts['accept']}, "
+           f"출발지 미명시 허용 {counts['no_source']}, 영구 설정 차이 {counts['diff']}건, "
+           f"조회 제한 {counts['errors']}건 · 허용 범위와 승인 목록 대조")
 
 
 def patch():
     p = subprocess.run(["dnf","-C","-q","check-update","--security"],env=env,cwd="/",
-                       stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=45)
-    manual(64, {0:"캐시상 대기 없음",100:"캐시상 대기 있음"}.get(p.returncode,"캐시 조회 실패")+" · 최신 공지와 정기 패치 이력 대조")
+                       stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=45, text=True, errors="replace")
+    detail = {0:"캐시상 대기 없음",100:"캐시상 대기 있음"}.get(p.returncode,"캐시 조회 실패")
+    if p.returncode == 100:
+        packages = {s.split()[0] for s in p.stdout.splitlines()
+                    if len(s.split()) == 3 and re.fullmatch(r"[\w+.-]+\.[\w]+",s.split()[0])}
+        kernel = sum(name.startswith(("kernel.", "kernel-")) for name in packages)
+        detail += f", 식별 패키지 {len(packages)}개 중 커널 계열 {kernel}개"
+    try:
+        notices = cmd("dnf","-C","-q","updateinfo","list","--updates","--security")
+        levels = collections.Counter()
+        for line in notices.splitlines():
+            match = re.match(r"^\s*\S+\s+(Critical|Important|Moderate|Low)/Sec\.\s+", line, re.I)
+            if match:
+                levels[match[1].lower()] += 1
+        detail += (f", 캐시 보안 공지 식별 행 {sum(levels.values())}개 중 "
+                   f"Critical {levels['critical']}, Important {levels['important']}")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        detail += ", 공지 조회 제한"
+    manual(64, detail + " · 캐시 최신성·보안 공지와 정기 패치 이력 대조")
 
 
 def main():
@@ -408,7 +654,7 @@ def main():
     attempt(64,patch)
     if set(results)!=set(range(1,68)) or not len(PAGES)==len(LEVELS)==len(TITLES)==67:
         raise RuntimeError("Incomplete checklist")
-    print(f"# KISA 2026 Unix v{VERSION} · {os.uname().nodename} · {osinfo['VERSION_ID']} · {datetime.datetime.now().astimezone().isoformat()} · root={root}")
+    print(f"# KISA 2026 Unix v{VERSION} · {osinfo['VERSION_ID']} · {datetime.datetime.now().astimezone().isoformat()} · root={root}")
     print("# 호스트 한정 · U-63은 0640 이하로 해석, U-37 실행 스크립트는 0755 이하 · 컨테이너 별도")
     print("코드\t중요도\t쪽\t항목\t판정\t근거")
     for n in range(1,68):
