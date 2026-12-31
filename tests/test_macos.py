@@ -62,6 +62,10 @@ class MacTests(unittest.TestCase):
         self.assertTrue(lines[1].startswith("# 프로젝트 자체 기준"))
         self.assertEqual(lines[2], "코드\t중요도\t쪽\t항목\t판정\t근거")
         rows = [line.split("\t") for line in lines[3:-1]]
+        self.assertEqual([row[3] for row in rows], [
+            "응용 프로그램 방화벽", "방화벽 은폐 모드", "Gatekeeper 앱 평가", "시스템 무결성 보호(SIP)",
+            "시스템 볼륨 인증(Authenticated Root)", "FileVault", "IPv4 패킷 전달", "IPv6 패킷 전달",
+        ])
         for index, row in enumerate(rows, 1):
             self.assertEqual(len(row), 6)
             self.assertEqual(row[:3], [f"MACOS-{index:02}", "-", "-"])
