@@ -134,6 +134,18 @@ class RockyTests(unittest.TestCase):
                     audit.defaults()
                 self.check_manual(12, f"1~600초 {within}건, 범위 밖 {outside}건, readonly {locked}건")
 
+    def test_umask_values(self):
+        for value, missing in [("0", 1), ("2", 1), ("22", 0), ("022", 0), ("0022", 0)]:
+            with self.subTest(value=value):
+                audit.results.clear()
+                data = {"/etc/profile": f"umask {value}; export PRIVATE=1",
+                        "/etc/login.defs": f"UMASK {value} # PRIVATE"}
+                with patch.object(audit, "read", side_effect=lambda p: data.get(str(p), "")), \
+                        patch.object(Path,"glob",return_value=[]), patch.object(Path,"is_symlink",return_value=False), \
+                        patch.object(Path,"is_file",return_value=True), patch.object(audit.subprocess,"Popen",side_effect=AssertionError):
+                    audit.defaults()
+                self.check_manual(30, f"UMASK={value}, 셸 명시 1건 중 0022 비트 누락 {missing}건")
+
     def test_umask_postlogin(self):
         for postlogin, expected in [
                 ("session optional pam_umask.so silent # PRIVATE", "1건"),
@@ -301,7 +313,7 @@ class RockyTests(unittest.TestCase):
             audit.main()
         lines = out.getvalue().splitlines()
         self.assertNotIn("PRIVATE",out.getvalue())
-        self.assertIn("v1.3.2",lines[0])
+        self.assertIn("v1.3.3",lines[0])
         self.assertEqual(len(lines),71)
         for n,line in enumerate(lines[3:-1],1):
             self.assertEqual(len(line.split("\t")),6)
