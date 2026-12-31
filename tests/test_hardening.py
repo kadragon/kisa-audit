@@ -174,11 +174,19 @@ class Controls(unittest.TestCase):
             self.put("etc/authselect/" + name, "auth required pam_faillock.so preauth\n"
                      "password requisite pam_pwquality.so\npassword required pam_pwhistory.so use_authtok\n")
         quality = self.put("etc/security/pwquality.conf", "minlen = 14\ndcredit = -2\n")
-        self.put("etc/security/pwhistory.conf", "remember = 5\n")
+        history = self.put("etc/security/pwhistory.conf", "remember = 5\n")
         lock = self.put("etc/security/faillock.conf", "unlock_time = 0\ndeny = 3\n")
         changed = self.cycle("pam")
-        self.assertIn(b"minlen = 14\ndcredit = -2", changed[str(quality)][0])
-        self.assertIn(b"unlock_time = 0\ndeny = 3", changed[str(lock)][0])
+        self.assertCountEqual(changed[str(quality)][0].splitlines(), [
+            b"minlen = 14", b"dcredit = -2", b"ucredit = -1", b"lcredit = -1",
+            b"ocredit = -1", b"minclass = 4", b"enforce_for_root",
+        ])
+        self.assertCountEqual(changed[str(history)][0].splitlines(), [
+            b"remember = 10", b"enforce_for_root",
+        ])
+        self.assertCountEqual(changed[str(lock)][0].splitlines(), [
+            b"unlock_time = 0", b"deny = 3", b"fail_interval = 900", b"even_deny_root",
+        ])
         self.assertEqual(self.current, ["local"])
         self.current = ["sssd"]
         with self.assertRaises(h.Stop):
