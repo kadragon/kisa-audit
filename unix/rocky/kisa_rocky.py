@@ -7,6 +7,7 @@ import collections
 import datetime
 import grp
 import ipaddress
+import itertools
 import shlex
 import os
 from pathlib import Path
@@ -17,7 +18,7 @@ import stat
 import subprocess
 import sys
 
-VERSION = "1.3"
+VERSION = "1.3.1"
 LEVELS = "상상상상상상하중하중하하중상상상상상상상상상상상상상상상하중중중하상상상상상상상상상상상상상상중상상중중하중중하중중상중상하중상중중중"
 PAGES = list(map(int, "12 15 21 25 27 29 31 32 33 34 35 36 37 39 40 41 42 44 45 46 48 49 50 51 52 53 54 56 61 62 65 66 67 68 70 77 80 83 86 89 93 96 99 102 105 111 113 116 118 121 122 124 127 131 134 135 139 141 143 145 148 150 159 160 164 166 171".split()))
 TITLES = """root 원격 로그인|암호 정책|실패 잠금|암호 분리 저장|UID 0|su 그룹 제한|계정 필요성|관리 그룹|그룹 필요성|UID 중복|로그인 셸|유휴 종료|암호 저장 방식
@@ -280,13 +281,47 @@ def homes():
     test(32, missing==0, f"로그인 셸 기준 홈 누락 {missing}개")
 
 
+def locks_tmout(line):
+    if "TMOUT" not in line:
+        return False
+    lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|()")
+    lexer.whitespace_split = True
+    try:
+        for separator, words in itertools.groupby(lexer, lambda w: bool(re.fullmatch(r"[;&|()]+", w))):
+            if separator:
+                continue
+            command = next(words)
+            if command in ("then", "else", "do"):
+                command = next(words, None)
+            if command not in ("readonly", "declare", "typeset"):
+                continue
+            locked = command == "readonly"
+            options = True
+            for word in words:
+                if options and word.startswith(("-", "+")):
+                    if word == "--":
+                        options = False
+                    elif any(flag in word for flag in "pfF"):
+                        break  # Listing attributes or referring to functions.
+                    elif "r" in word:
+                        locked = word.startswith("-")
+                    continue
+                options = False
+                if locked and word.partition("=")[0] == "TMOUT":
+                    return True
+    except ValueError:
+        # A partial quote or line continuation is inconclusive.
+        pass
+    return False
+
+
 def defaults():
     profile = [Path("/etc/profile"),Path("/etc/bashrc"),*Path("/etc/profile.d").glob("*.sh")]
     sources = [settings(p) for p in profile if not p.is_symlink() and p.is_file()]
     lines = [line for source in sources for line in source or []]
     scope = f"전역 셸 {len(sources)-sources.count(None)}개 읽음, 누락·제외 {len(profile)-len(sources)+sources.count(None)}개"
     times = [int(v) for line in lines for v in re.findall(r"""\bTMOUT=['"]?([0-9]{1,6})['"]?(?=[;\s]|$)""", line)]
-    locked = sum(bool(re.search(r"\breadonly\s+TMOUT\b", line)) for line in lines)
+    locked = sum(locks_tmout(line) for line in lines)
     manual(12, f"{scope}, TMOUT 1~600초 {sum(1<=v<=600 for v in times)}건, 범위 밖 "
            f"{sum(not 1<=v<=600 for v in times)}건, readonly {locked}건 · 로그인 적용 확인")
     paths = [v.strip("'\"").split(":") for line in lines

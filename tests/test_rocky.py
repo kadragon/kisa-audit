@@ -90,6 +90,29 @@ class RockyTests(unittest.TestCase):
         self.check_manual(30,"UMASK=022","0022 비트 누락 1건","pam_umask","system-auth 1건",
                           "password-auth 조회 실패","postlogin 조회 실패","실제 적용 미확인")
 
+    def test_tmout_readonly(self):
+        for line, within, outside, locked in [
+                ("declare -r TMOUT=600", 1, 0, 1),
+                ("typeset -xr TMOUT=900", 0, 1, 1),
+                ("readonly PRIVATE TMOUT OTHER", 0, 0, 1),
+                ('readonly PRIVATE="two words" TMOUT=600', 1, 0, 1),
+                ("TMOUT=600; readonly PRIVATE TMOUT", 1, 0, 1),
+                ("declare -x TMOUT=600", 1, 0, 0),
+                ("typeset -r PRIVATE; TMOUT=900", 0, 1, 0),
+                ("readonly PRIVATE=TMOUT TMOUT_EXTRA", 0, 0, 0),
+                ('readonly PRIVATE="text TMOUT here"', 0, 0, 0),
+                ("declare -pr TMOUT", 0, 0, 0),
+                ("declare -x -r -- PRIVATE TMOUT", 0, 0, 1),
+                ("readonly PRIVATE='TMOUT", 0, 0, 0),
+                ("echo declare -r TMOUT", 0, 0, 0)]:
+            with self.subTest(line=line):
+                audit.results.clear()
+                with patch.object(audit, "read", side_effect=lambda p: line if str(p)=="/etc/profile" else ""), \
+                        patch.object(Path,"glob",return_value=[]), patch.object(Path,"is_symlink",return_value=False), \
+                        patch.object(Path,"is_file",return_value=True), patch.object(audit.subprocess,"Popen",side_effect=AssertionError):
+                    audit.defaults()
+                self.check_manual(12, f"1~600초 {within}건, 범위 밖 {outside}건, readonly {locked}건")
+
     def test_umask_postlogin(self):
         for postlogin, expected in [
                 ("session optional pam_umask.so silent # PRIVATE", "1건"),
@@ -257,7 +280,7 @@ class RockyTests(unittest.TestCase):
             audit.main()
         lines = out.getvalue().splitlines()
         self.assertNotIn("PRIVATE",out.getvalue())
-        self.assertIn("v1.3",lines[0])
+        self.assertIn("v1.3.1",lines[0])
         self.assertEqual(len(lines),71)
         for n,line in enumerate(lines[3:-1],1):
             self.assertEqual(len(line.split("\t")),6)
