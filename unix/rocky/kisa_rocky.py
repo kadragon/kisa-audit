@@ -17,7 +17,7 @@ import stat
 import subprocess
 import sys
 
-VERSION = "1.2"
+VERSION = "1.3"
 LEVELS = "상상상상상상하중하중하하중상상상상상상상상상상상상상상상하중중중하상상상상상상상상상상상상상상중상상중중하중중하중중상중상하중상중중중"
 PAGES = list(map(int, "12 15 21 25 27 29 31 32 33 34 35 36 37 39 40 41 42 44 45 46 48 49 50 51 52 53 54 56 61 62 65 66 67 68 70 77 80 83 86 89 93 96 99 102 105 111 113 116 118 121 122 124 127 131 134 135 139 141 143 145 148 150 159 160 164 166 171".split()))
 TITLES = """root 원격 로그인|암호 정책|실패 잠금|암호 분리 저장|UID 0|su 그룹 제한|계정 필요성|관리 그룹|그룹 필요성|UID 중복|로그인 셸|유휴 종료|암호 저장 방식
@@ -433,19 +433,93 @@ def services():
     put(65, OK if synced=="yes" and "chronyd" in units else ASK, f"chronyd={'chronyd' in units}, NTP={synced}")
 
 
+def journal_policy(base):
+    dropins = {}
+    for prefix in ("/usr/lib", "/usr/local/lib", "/run", "/etc"):
+        directory = Path(prefix) / "systemd/journald.conf.d"
+        try:
+            for p in directory.iterdir():
+                if p.name.endswith(".conf"):
+                    dropins[p.name] = p
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return "?", "?", len(dropins)
+    values = {}
+    for source in [None, *sorted(dropins)]:
+        if source is None:
+            rows = base or []
+        else:
+            p = dropins[source]
+            if p.is_symlink() or (rows := settings(p)) is None:
+                return "?", "?", len(dropins)
+        journal = source is None
+        for line in rows:
+            if line.startswith("["):
+                journal = line == "[Journal]"
+            elif journal and "=" in line:
+                key, value = map(str.strip, line.split("=", 1))
+                values[key] = value
+    storage = values.get("Storage")
+    if storage not in ("auto", "persistent", "volatile", "none"):
+        storage = "?"
+    limits = sum(bool(values.get(k)) for k in ("MaxRetentionSec", "SystemMaxUse", "RuntimeMaxUse"))
+    return storage, limits, len(dropins)
+
+
+def rotation_policy(rows):
+    periods = [s for s in rows if s in ("hourly", "daily", "weekly", "monthly", "yearly")]
+    counts = [m[1] for s in rows if (m := re.fullmatch(r"rotate\s+([0-9]{1,5})", s))]
+    return (periods[0] if len(periods) == 1 else "?") + ", rotate=" + (
+        counts[0] if len(counts) == 1 else "?")
+
+
+def log_blocks(rows):
+    # Only report explicit directives inside flat blocks. Never interpret script bodies.
+    found = {name: [] for name in ("messages", "secure", "cron")}
+    header, body, script = [], None, False
+    for line in rows or []:
+        if script:
+            script = line != "endscript"
+        elif body is None:
+            names, brace, rest = line.partition("{")
+            header.extend(names.split())
+            if brace:
+                if rest.strip() or not header or not all(s.startswith("/") for s in header):
+                    return "블록 해석 보류"
+                body = []
+        elif line == "}":
+            for name in found:
+                if "/var/log/" + name in header:
+                    found[name].append(rotation_policy(body))
+            header, body = [], None
+        elif line in ("postrotate", "prerotate", "firstaction", "lastaction", "preremove"):
+            script = True
+        elif "{" in line or "}" in line or line.startswith("include"):
+            return "블록 해석 보류"
+        else:
+            body.append(line)
+    if header or body is not None:
+        return "블록 해석 보류"
+    return " / ".join(f"{name}={items[0] if len(items)==1 else '?'}" for name, items in found.items())
+
+
 def log_policy(units):
     syslog = settings("/etc/rsyslog.conf")
     journal = settings("/etc/systemd/journald.conf")
     rotate = settings("/etc/logrotate.conf")
     selectors = sum(bool(re.match(r"^(?:authpriv|auth|cron|daemon|\*)[.,]", s)) for s in syslog or [])
-    storage = [v for s in journal or [] for v in re.findall(r"^Storage\s*=\s*(auto|persistent|volatile|none)$", s)]
-    limits = sum(bool(re.match(r"^(MaxRetentionSec|SystemMaxUse|RuntimeMaxUse)\s*=\s*\S",s)) for s in journal or [])
-    copies = [v for s in rotate or [] for v in re.findall(r"^rotate\s+([0-9]{1,5})$", s)]
-    interval = [s for s in rotate or [] if s in ("hourly","daily","weekly","monthly","yearly")]
+    storage, limits, drops = journal_policy(journal)
+    defaults = []
+    for line in rotate or []:
+        if "{" in line or line.startswith("include"):
+            break
+        defaults.append(line)
+    blocks = log_blocks(settings("/etc/logrotate.d/rsyslog"))
     manual(66, f"rsyslog={'rsyslog' in units}, auditd={'auditd' in units}, journald={'systemd-journald' in units}, "
-           f"기본 파일 선택자 {selectors}건, Storage={storage[0] if len(storage)==1 else '?'}, 보존·용량 지시 {limits}건, "
-           f"순환={interval[0] if len(interval)==1 else '?'}, rotate={copies[0] if len(copies)==1 else '?'}, "
-           f"기본 파일 미확인 {[syslog,journal,rotate].count(None)}개 · 추가 설정·실제 수집·보존 대조")
+           f"기본 파일 선택자 {selectors}건, Storage={storage}, 보존·용량 지시 {limits}건, 드롭인 {drops}개, "
+           f"전역 순환={rotation_policy(defaults)}, rsyslog 블록 {blocks}, "
+           f"기본 파일 미확인 {[syslog,journal,rotate].count(None)}개 · 포함 순서·실제 수집·보존 대조")
 
 
 def banner_text(path):
