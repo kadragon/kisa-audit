@@ -90,6 +90,23 @@ class RockyTests(unittest.TestCase):
         self.check_manual(30,"UMASK=022","0022 비트 누락 1건","pam_umask","system-auth 1건",
                           "password-auth 조회 실패","postlogin 조회 실패","실제 적용 미확인")
 
+    def test_path_assignments(self):
+        for line, assignments, current, variables in [
+                ("PATH+=:.", 1, 1, 0),
+                ('export PATH="/PRIVATE tools/bin:."', 1, 1, 0),
+                ("PATH='/PRIVATE tools/bin:./'", 1, 1, 0),
+                ('PATH="/PRIVATE tools/bin:$PATH";PATH+=":/more tools"', 2, 0, 1),
+                ("PATH=/PRIVATE::.; PATH+=:/bin:", 2, 2, 0),
+                ('OTHER="text PATH=:."; MYPATH+=:.', 0, 0, 0),
+                ('PATH="unfinished\nPATH=$(PRIVATE)', 1, 0, 1)]:
+            with self.subTest(line=line):
+                audit.results.clear()
+                with patch.object(audit, "read", side_effect=lambda p: line if str(p)=="/etc/profile" else ""), \
+                        patch.object(Path,"glob",return_value=[]), patch.object(Path,"is_symlink",return_value=False), \
+                        patch.object(Path,"is_file",return_value=True), patch.object(audit.subprocess,"Popen",side_effect=AssertionError):
+                    audit.defaults()
+                self.check_manual(14, f"PATH 대입 {assignments}건, 현재·빈 경로 포함 {current}건, 변수 참조 {variables}건")
+
     def test_tmout_readonly(self):
         for line, within, outside, locked in [
                 ("declare -r TMOUT=600", 1, 0, 1),
@@ -280,7 +297,7 @@ class RockyTests(unittest.TestCase):
             audit.main()
         lines = out.getvalue().splitlines()
         self.assertNotIn("PRIVATE",out.getvalue())
-        self.assertIn("v1.3.1",lines[0])
+        self.assertIn("v1.3.2",lines[0])
         self.assertEqual(len(lines),71)
         for n,line in enumerate(lines[3:-1],1):
             self.assertEqual(len(line.split("\t")),6)
