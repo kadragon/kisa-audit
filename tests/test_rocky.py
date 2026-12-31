@@ -240,6 +240,22 @@ class RockyTests(unittest.TestCase):
             self.assertIn("-C",cmd.call_args.args)
             self.check_manual(64,expected,"Critical 1")
 
+    def test_patch_obsoletes(self):
+        updates = ("PRIVATE-tools.x86_64 2.0 PRIVATE-repo\n"
+                   "Obsoleting Packages\n"
+                   "PRIVATE-replacement.noarch 3.0 PRIVATE-repo\n"
+                   "    kernel-core.x86_64 6.12.0 @PRIVATE-repo\n")
+        notices = ("PRIVATE-1 Critical/Sec. PRIVATE-tools\n"
+                   "PRIVATE-2 Important/Sec. PRIVATE-replacement\n"
+                   "PRIVATE-3 Important/Sec. PRIVATE-tools\n"
+                   "PRIVATE-4 Moderate/Sec. PRIVATE-tools\n"
+                   "PRIVATE-5 Low/Sec. PRIVATE-tools\n")
+        with patch.object(audit.subprocess, "run", return_value=SimpleNamespace(returncode=100, stdout=updates)), \
+                patch.object(audit, "cmd", return_value=notices):
+            audit.patch()
+        self.check_manual(64, "캐시상 대기 있음, 식별 패키지 2개 중 커널 계열 0개",
+                          "캐시 보안 공지 식별 행 5개 중 Critical 1, Important 2")
+
     def test_log_policy(self):
         with patch.object(Path,"iterdir",return_value=[]), patch.object(audit,"settings",side_effect=[["authpriv.* PRIVATE"],["Storage=persistent",
                           "MaxRetentionSec=PRIVATE"],["weekly","rotate 4"],None]):
@@ -313,7 +329,7 @@ class RockyTests(unittest.TestCase):
             audit.main()
         lines = out.getvalue().splitlines()
         self.assertNotIn("PRIVATE",out.getvalue())
-        self.assertIn("v1.3.3",lines[0])
+        self.assertIn("v1.3.4",lines[0])
         self.assertEqual(len(lines),71)
         for n,line in enumerate(lines[3:-1],1):
             self.assertEqual(len(line.split("\t")),6)
