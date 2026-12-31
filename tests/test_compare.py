@@ -48,6 +48,8 @@ class Comparison(unittest.TestCase):
         self.assertEqual(html.count("<tr><th scope=row>"), 67)
         self.assertIn("<th scope=row>U-01</th><td>취약</td><td>양호</td><td>개선</td>", html)
         self.assertIn("<th scope=row>U-02</th><td>양호</td><td>취약</td><td>악화</td>", html)
+        self.assertIn("<th scope=row>U-06</th><td>취약 (조회 실패)</td><td>양호</td><td>조회 실패</td>", html)
+        self.assertIn("<th scope=row>U-07</th><td>취약</td><td>양호 (조회 실패)</td><td>조회 실패</td>", html)
         for label, count in zip(compare.GROUPS, [1, 1, 2, 2, 1, 0, 60]):
             self.assertIn(f"{label}<strong>{count}</strong>", html)
         self.assertNotIn("PRIVATE", html)
@@ -65,10 +67,11 @@ class Comparison(unittest.TestCase):
 
     def test_versions(self):
         for version, release in [("1.4.0", "10.3"), ("1.3.5", "10.2")]:
-            self.new.write_text(fixture([OK], version, release))
+            self.new.write_text(fixture([OK, BAD], version, release))
             html = compare.render(compare.read_report(self.old), compare.read_report(self.new))
             self.assertIn("개선<strong>0", html)
-            self.assertIn("버전 차이<strong>1", html)
+            self.assertIn("악화<strong>0</strong>", html)
+            self.assertIn("버전 차이<strong>2</strong>", html)
         self.old.write_text(fixture([ASK], "1.1 · PRIVATE").replace("조회 오류 0건", "조회 제한 OSError"))
         self.run_tool(True)
         self.assertNotIn("PRIVATE", self.out.read_text())
@@ -89,7 +92,31 @@ class Comparison(unittest.TestCase):
         self.run_tool(False)
         self.assertFalse(self.out.exists())
 
+    def test_reject_blank_fields(self):
+        lines = fixture([BAD]).splitlines()
+        fields = lines[3].split("\t")
+        for column in (3, 5):
+            for blank in ("", "   "):
+                with self.subTest(column=column, blank=blank):
+                    row = fields.copy()
+                    row[column] = blank
+                    lines[3] = "\t".join(row)
+                    self.old.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        compare.read_report(self.old)
+
+    def test_report_size_limit(self):
+        data = fixture([BAD]).encode("utf-8")
+        padding = b"x" * (1024 * 1024 - len(data))
+        self.old.write_bytes(data.replace(b"PRIVATE", b"PRIVATE" + padding, 1))
+        compare.read_report(self.old)
+        self.old.write_bytes(data.replace(b"PRIVATE", b"PRIVATE" + padding + b"x", 1))
+        with self.assertRaises(ValueError):
+            compare.read_report(self.old)
+
     def test_reject_public_and_symlink(self):
+        self.old.chmod(0o640)
+        self.run_tool(False)
         self.old.chmod(0o644)
         self.run_tool(False)
         self.old.unlink()
