@@ -18,7 +18,7 @@ import stat
 import subprocess
 import sys
 
-VERSION = "1.3.2"
+VERSION = "1.3.3"
 LEVELS = "상상상상상상하중하중하하중상상상상상상상상상상상상상상상하중중중하상상상상상상상상상상상상상상중상상중중하중중하중중상중상하중상중중중"
 PAGES = list(map(int, "12 15 21 25 27 29 31 32 33 34 35 36 37 39 40 41 42 44 45 46 48 49 50 51 52 53 54 56 61 62 65 66 67 68 70 77 80 83 86 89 93 96 99 102 105 111 113 116 118 121 122 124 127 131 134 135 139 141 143 145 148 150 159 160 164 166 171".split()))
 TITLES = """root 원격 로그인|암호 정책|실패 잠금|암호 분리 저장|UID 0|su 그룹 제한|계정 필요성|관리 그룹|그룹 필요성|UID 중복|로그인 셸|유휴 종료|암호 저장 방식
@@ -350,8 +350,8 @@ def defaults():
            f"{sum(current for current, _ in paths)}건, "
            f"변수 참조 {sum(variable for _, variable in paths)}건 · root 로그인 순서 확인")
     login = settings("/etc/login.defs")
-    masks = [v for line in login or [] for v in re.findall(r"^UMASK\s+([0-7]{3,4})$", line)]
-    shell = [int(v,8) for line in lines for v in re.findall(r"\bumask\s+([0-7]{3,4})(?=[;\s]|$)", line)]
+    masks = [v for line in login or [] for v in re.findall(r"^UMASK\s+([0-7]{1,4})$", line)]
+    shell = [int(v,8) for line in lines for v in re.findall(r"\bumask\s+([0-7]{1,4})(?=[;\s]|$)", line)]
     session_umask = re.compile(r"^-?session\s+(?:required|requisite|sufficient|optional|\[[^]]+\])"
                                r"\s+(?:/\S*/)?pam_umask\.so(?:\s|$)")
     pam = []
