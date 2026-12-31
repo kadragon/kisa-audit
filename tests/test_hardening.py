@@ -65,6 +65,8 @@ class Controls(unittest.TestCase):
             banner = "/etc/issue.net" if h.BANNER in conf else "none"
             return (f"permitrootlogin {root}\nauthenticationmethods {auth}\n"
                     f"pubkeyauthentication yes\nbanner {banner}")
+        if a[0] == "systemctl" and a[1] in ("list-units", "list-unit-files"):
+            return "auditd.service"
         if a[0] == "rpm":
             return "audit"
         if a[0] == "auditctl":
@@ -164,16 +166,24 @@ class Controls(unittest.TestCase):
         link = self.root / "etc/issue.d/cockpit.issue"
         link.parent.mkdir()
         link.symlink_to("../../run/cockpit/issue")
-        generated = self.put("run/cockpit/issue", "Web console: https://localhost:9090/\n\n")
+        generated = self.put("run/cockpit/active.issue", "Web console: https://localhost:9090/\n\n", 0o640)
+        active_link = self.root / "run/cockpit/issue"
+        active_link.symlink_to("active.issue")
         inode = generated.stat().st_ino
         changed = self.cycle("login-banner")
-        self.assertEqual(changed[str(generated)], (generated.read_bytes(), 0o644))
+        self.assertEqual(changed[str(generated)], (generated.read_bytes(), 0o640))
         self.assertEqual(generated.stat().st_ino, inode)
         self.assertEqual(os.readlink(link), "../../run/cockpit/issue")
         extra = self.put("etc/issue.d/custom.issue", "Other")
         with self.assertRaises(h.Stop):
             self.build("login-banner")
         extra.unlink()
+        active_link.unlink()
+        active_link.symlink_to("inactive.issue")
+        with self.assertRaises(h.Stop):
+            self.build("login-banner")
+        active_link.unlink()
+        active_link.symlink_to("active.issue")
         plan = self.build("login-banner")
         generated.write_text("Other")
         with self.assertRaises(h.Stop):
@@ -289,7 +299,8 @@ class Controls(unittest.TestCase):
         self.assertNotIn("firewalld", " ".join(rules))
         self.assertIn("firewalld", self.output.getvalue())
         self.assertEqual(self.live, ["-w /other -p wa -k other"])
-        for command, output in (("rpm", ""), ("rpm", "audit\nfirewalld"), ("systemctl", "firewalld.service")):
+        for command, output in (("rpm", ""), ("rpm", "audit\nfirewalld"), ("systemctl", ""),
+                                ("systemctl", "auditd.service\nfirewalld.service")):
             with self.subTest(command=command, output=output):
                 self.commands.side_effect = lambda *a: output if a[0] == command else self.run_command(*a)
                 with self.assertRaises(h.Stop):

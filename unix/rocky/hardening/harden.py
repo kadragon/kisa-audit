@@ -321,10 +321,10 @@ def check_console():
     if fragments:
         # Inspect the packaged link itself. Never traverse it or edit its generated target.
         require(fragments == ["etc/issue.d/cockpit.issue"])
-        link = ROOT / fragments[0]
-        require(link.lstat().st_uid == OWNER and link.is_symlink() and
-                os.readlink(link) == "../../run/cockpit/issue")
-        require(read("run/cockpit/issue") == "Web console: https://localhost:9090/\n\n")
+        for link, target in ((ROOT / fragments[0], "../../run/cockpit/issue"),
+                             (path("run/cockpit") / "issue", "active.issue")):
+            require(link.lstat().st_uid == OWNER and link.is_symlink() and os.readlink(link) == target)
+        require(read("run/cockpit/active.issue") == "Web console: https://localhost:9090/\n\n")
 
 
 def ssh_values(config, user, addr):
@@ -547,9 +547,10 @@ def audit_rules():
             directory = path("etc/firewalld")
             if not directory.exists():
                 packages = run("rpm", "-qa", "--queryformat", "%{NAME}\\n").splitlines()
-                require("audit" in packages and "firewalld" not in packages)
+                require("audit" in packages and not {"firewalld", "firewalld-filesystem"}.intersection(packages))
                 for query in ("list-unit-files", "list-units"):
-                    require(not run("systemctl", query, "--all", "--no-legend", "firewalld.service"))
+                    units = run("systemctl", query, "--type=service", "--all", "--no-legend", "--plain").split()
+                    require("auditd.service" in units and "firewalld.service" not in units)
                 print("No firewalld installation detected; /etc/firewalld is not watched")
                 continue
             require(directory.is_dir())
