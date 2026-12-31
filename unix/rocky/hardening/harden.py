@@ -641,7 +641,16 @@ def rotation(text):
     rest = [s for s in names if s not in HEADER.split()]
     require(rest and set(HEADER.split()) <= set(names))
     # Parse the literal hook, without stripping shell metacharacters as comments.
-    lines = [s.strip(" \t") for s in body.split("\n") if s.strip(" \t")]
+    lines = []
+    in_hook = False
+    for raw in body.split("\n"):
+        line = raw.strip(" \t")
+        if not in_hook and not line.startswith("postrotate"):
+            line = line.partition("#")[0].rstrip(" \t")
+        if line:
+            lines.append(line)
+        if line in ("postrotate", "endscript"):
+            in_hook = line == "postrotate"
     require(lines[-1:] == ["}"] and lines.count("postrotate") == 1)
     index = lines.index("postrotate")
     require(set(lines[:index]) <= {"missingok", "sharedscripts", "notifempty"} and

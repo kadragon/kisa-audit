@@ -333,6 +333,14 @@ class Controls(unittest.TestCase):
         for log in h.LOGS:
             self.put("var/log/" + log, "PRIVATE")
 
+    def test_preserve_rotation_comments(self):
+        self.logs()
+        rule = h.path(h.ROTATE)
+        comments = "# site note\n    missingok # site policy\n    sharedscripts"
+        rule.write_text(rule.read_text().replace("sharedscripts", comments))
+        changed = self.cycle("log-retention")
+        self.assertEqual(changed[str(rule)][0].decode().count(comments), 2)
+
     def test_stock_postrotate_only(self):
         stock_hook = "/usr/bin/systemctl reload rsyslog.service >/dev/null 2>&1 || true"
         self.logs()
