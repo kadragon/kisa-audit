@@ -21,6 +21,7 @@ $firewallStatus = 'Running'
 $denied = $false
 
 function Get-CimInstance($ClassName, $Property, $Filter, $Namespace) {
+    if ($ClassName -ne 'Win32_OperatingSystem') { $script:collected = $true }
     switch ($ClassName) {
         Win32_OperatingSystem { [pscustomobject]$os }
         Win32_UserAccount {
@@ -54,7 +55,10 @@ function Read-Setting($Hive, $Path, $Name, $Kind, [switch]$RequireKey) {
     if ($Path -eq 'Control Panel\Desktop') { return $desktop[$Name] }
     $script:policy[$Name]
 }
-function Read-AccountPolicy { $accounts }
+function Read-AccountPolicy {
+    $script:collected = $true
+    $accounts
+}
 function Get-NetFirewallProfile($PolicyStore) {
     Assert-Equal $PolicyStore 'ActiveStore' 'effective firewall profiles'
     $profiles
@@ -69,9 +73,19 @@ function Assert-Result($Number, $Expected) {
     Assert-Equal $result[0] $Expected "PC-$Number"
 }
 function Assert-Rejected {
+    $script:collected = $false
     $rejected = $false
     try { $null = Get-PCBuild } catch { $rejected = $true }
     Assert-Equal $rejected $true 'platform rejected'
+
+    # Record output as it arrives, even if the pipeline later throws.
+    $emitted = $false
+    $reason = ''
+    try { Get-PCReport | ForEach-Object { $emitted = $true } }
+    catch { $reason = $_.Exception.Message }
+    Assert-Equal $reason 'Windows 10/11 PC only' 'report rejected'
+    Assert-Equal $script:collected $false 'no collection before rejection'
+    Assert-Equal $emitted $false 'no partial report'
 }
 
 Assert-Equal (Get-PCBuild) 19045 'Windows 10'

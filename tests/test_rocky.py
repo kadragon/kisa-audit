@@ -400,10 +400,17 @@ class RockyTests(unittest.TestCase):
 
     def test_unsupported_os(self):
         for os_id, version in [("rocky", "9.6"), ("other", "10")]:
-            with patch.object(audit.platform, "freedesktop_os_release",
-                              return_value={"ID": os_id, "VERSION_ID": version}):
-                with self.assertRaises(SystemExit):
+            info = {"ID": os_id, "VERSION_ID": version}
+            with self.subTest(info=info), patch.object(audit.platform, "freedesktop_os_release", return_value=info), \
+                    patch.object(audit, "read", return_value="") as read, patch.object(audit, "attempt") as attempt, \
+                    patch.object(audit, "cmd") as cmd, redirect_stdout(io.StringIO()) as out:
+                with self.assertRaises(SystemExit) as error:
                     audit.main()
+                self.assertEqual(error.exception.code, "Rocky Linux 10 only")
+                read.assert_not_called()
+                attempt.assert_not_called()
+                cmd.assert_not_called()
+                self.assertEqual(out.getvalue(), "")
 
     def test_permission_bits(self):
         for mode, uid, expected in [(0o440, 0, audit.OK), (0o640, 0, audit.OK),
