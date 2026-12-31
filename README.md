@@ -1,15 +1,28 @@
 # KISA 보안 점검
 
-[KISA 2026년 가이드](https://www.kisa.or.kr/2060204/form?postSeq=22) 8~171쪽의 유닉스 67개 항목을 기준으로 서버 설정을 점검한다. **진단은 읽기 전용**이다. 조치는 운영자가 별도 도구에서 한 가지씩 선택한다. 진단 결과를 자동으로 조치에 넘기지 않는다.
+> **이 macOS 진단기는 KISA 공식 도구가 아니며, 8개 점검 항목은 프로젝트 자체 기준입니다.**
+
+서버는 [KISA 2026년 가이드](https://www.kisa.or.kr/2060204/form?postSeq=22) 8~171쪽의 유닉스 67개 항목을 기준으로 점검한다. **진단은 읽기 전용**이다. 서버 조치는 운영자가 별도 도구에서 한 가지씩 선택한다. 진단 결과를 자동으로 조치에 넘기지 않는다.
 
 | 분야와 환경 | 진단 | 조치 | 검증 범위 |
 | --- | --- | --- | --- |
 | 유닉스 · Rocky Linux 10 | [kisa_rocky.py](unix/rocky/kisa_rocky.py) | [운영 절차](unix/rocky/README.md) | 진단 v1.1은 Rocky 10.3에서 확인했다. v1.2 이후 변경과 조치는 Python 3.12 모의 환경에서 검사했다. |
+| PC · macOS | [kisa_macos.py](pc/macos/kisa_macos.py) | 없음 | [자체 기준 8개와 사용법](pc/macos/README.md) |
 
-진단기는 수집 전에 운영체제를 확인한다. 다른 플랫폼은 아직 지원하지 않는다. 새 플랫폼을 추가할 때는 분야와 운영체제별 디렉터리를 구분하고 해당 가이드를 기준으로 검증한다.
+진단기는 수집 전에 운영체제를 확인한다. 아래 자료는 Rocky Linux용이다.
 
 - [항목별 근거와 수동 검증](docs/KISA-2026.md)
 - [중단 원인과 복구 절차](docs/troubleshooting.md)
+
+## macOS에서 진단하기
+
+저장소 최상위에서 일반 사용자로 실행한다. 다음 명령은 파일을 남기지 않고 집계만 표시한다.
+
+```bash
+(set -o pipefail && /usr/bin/python3 -I -B pc/macos/kisa_macos.py | /usr/bin/awk '/^# [{]/')
+```
+
+종료 코드가 0이고 집계 합계가 8인지 확인한다. [항목별 판정과 결과 보관 방법](pc/macos/README.md)을 참고한다.
 
 ## Rocky Linux에서 진단하기
 
@@ -20,9 +33,9 @@ cd unix/rocky
 (umask 077 && out=$(mktemp ~/kisa-2026.XXXXXXXX.tsv) && sudo /usr/bin/python3 -I -B kisa_rocky.py > "$out" && tail -1 "$out")
 ```
 
-## Windows PowerShell에서 진단하기
+## Windows PowerShell에서 Rocky Linux 진단하기
 
-승인받은 SSH 별칭과 호스트 키를 먼저 확인한다. 저장소 최상위에서 아래 순서로 실행하면 대상 계정의 비공개 임시 디렉터리로 **진단기만** 전송한다. 전송본의 해시를 확인한 뒤 관리자 권한을 요청한다. 결과는 대상의 보호된 경로에서 검토하고 보존 정책에 따라 정리한다.
+승인받은 SSH 별칭과 호스트 키를 먼저 확인한다. 저장소 최상위에서 아래 순서로 실행하면 대상 계정의 비공개 임시 디렉터리에 **Rocky Linux 진단기만** 복사된다. 전송본의 해시를 확인한 뒤 관리자 권한을 요청한다. 결과는 대상의 보호된 경로에서 검토하고 보존 정책에 따라 정리한다.
 
 ```powershell
 $server = 'SSH_ALIAS'
@@ -36,7 +49,7 @@ ssh -t $server "cd '$remote' && echo '$hash  kisa_rocky.py' | sha256sum -c - && 
 if ($LASTEXITCODE -ne 0) { throw '진단 미완료' }
 ```
 
-## 결과 읽기
+## Rocky Linux 결과 읽기
 
 종료 코드 0, 첫 줄의 `root=True`, 67개 항목과 마지막 집계를 모두 확인한다. 중간에 끊긴 결과는 폐기한다. UTF-8 TSV는 주석 두 줄, 열 이름, 항목별 한 줄, 집계 순서다. 여섯 열에는 코드·중요도·가이드 쪽수·항목명·판정·근거를 담는다. 같은 코드와 버전을 기준으로 전후를 비교한다.
 
@@ -51,7 +64,7 @@ v1.2부터 첫 주석에 서버명을 넣지 않는다. 추가 근거는 건수�
 
 ## 오프라인 회귀 검사
 
-리눅스에서 관리자 권한 없이 저장소 최상위에서 실행한다. 별도의 서버가 필요 없다.
+전체 검사는 리눅스에서 관리자 권한 없이 저장소 최상위에서 실행한다. 별도의 서버가 필요 없다. [macOS 진단기 검사](pc/macos/README.md#오프라인-검사)는 macOS와 리눅스에서 모두 실행할 수 있다.
 
 ```bash
 python3 -I -B -m unittest discover -s tests
