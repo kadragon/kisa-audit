@@ -168,11 +168,13 @@ def password_policy():
         stack = settings("/etc/pam.d/" + name)
         found = []
         for line in stack or []:
-            row = line.split()
-            if len(row) < 3 or row[0] != "password" or row[2] not in modules:
+            row = re.fullmatch(r"-?password\s+(\[[^]]+\]|\S+)\s+(\S+)(.*)", line)
+            if not row or row[2] not in modules:
                 continue
-            module, args = row[2], row[3:]
+            module, args = row[2], row[3].split()
             control = row[1] if row[1] in ("required", "requisite", "sufficient", "optional") else "?"
+            if row[1].startswith("["):
+                control = "복합 제어"
             custom = any(a.startswith("conf=") for a in args)
             values = {} if custom else config.get(module, {}).copy()
             values.update(policy_values(args, modules[module]))
@@ -310,8 +312,11 @@ def files():
         counts["errors"] += 1
     for base in ("/dev","/var/log","/etc","/usr/lib/systemd/system","/usr/bin","/usr/sbin"):
         errors = counts["errors"]
+        mounts = linked_dirs = 0
         for directory, dirs, files in os.walk(base, onerror=fail):
+            before = len(dirs)
             dirs[:] = [x for x in dirs if not os.path.ismount(os.path.join(directory,x))]
+            mounts += before - len(dirs)
             for name in dirs+files:
                 p = Path(directory)/name
                 try:
@@ -320,6 +325,7 @@ def files():
                     counts["errors"] += 1
                     continue
                 if stat.S_ISLNK(s.st_mode):
+                    linked_dirs += name in dirs
                     continue
                 if base == "/dev":
                     counts[26] += stat.S_ISREG(s.st_mode)
@@ -366,8 +372,9 @@ def files():
             state = ASK if number or denied else OK
             detail = "일반 파일"
             if i == 67:
-                state = BAD if number else ASK if denied or not counts["logs"] else OK
+                state = BAD if number else ASK if denied or mounts or linked_dirs or not counts["logs"] else OK
                 detail = (f"일반 파일 {counts['logs']}개, 비root 소유 {counts['owner']}개, 0644 외 비트 {counts['mode']}개, "
+                          f"마운트 제외 {mounts}개, 디렉터리 링크 제외 {linked_dirs}개, "
                           f"이탈 분포 {dict(logs)} · 배포판 예외 대조")
             put(i,state,f"{base} {detail} 후보 {number}개, 조회 오류 {denied}건")
     detail = {

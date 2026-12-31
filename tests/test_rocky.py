@@ -89,17 +89,26 @@ class RockyTests(unittest.TestCase):
         self.check_manual(14,"PATH 대입 2건", "현재·빈 경로 포함 1건")
         self.check_manual(30,"UMASK=022","0022 비트 누락 1건","pam_umask 1건","미확인 1")
 
-    def scan(self, logs, error=False):
+    def test_extended_pam_control(self):
+        def config(path):
+            if path == "/etc/pam.d/system-auth":
+                return ["password [success=1 default=ignore] pam_unix.so remember=5"]
+            return []
+        with patch.object(audit,"settings",side_effect=config), patch.object(Path,"glob",return_value=[]):
+            self.assertIn("unix(복합 제어,remember=5)", audit.password_policy())
+
+    def scan(self, logs, error=False, mount=False):
         data = {"/var/log": logs,
                 "/usr/lib/systemd/system": {".PRIVATE":(0o6777,7,8),"unit":(0o664,0,0)}}
         def walk(base, onerror):
             if error and base=="/var/log":
                 onerror(PermissionError())
-            return [(base, [], list(data.get(base,{})))]
+            return [(base, ["PRIVATE_DIR"] if mount and base=="/var/log" else [], list(data.get(base,{})))]
         def lookup(p):
             mode, uid, gid = data[str(p.parent)][p.name]
             return SimpleNamespace(st_mode=stat.S_IFREG | mode,st_uid=uid,st_gid=gid)
         with patch.object(audit.os, "walk", side_effect=walk) as calls, \
+                patch.object(audit.os.path, "ismount", return_value=mount), \
                 patch.object(Path, "lstat", lookup), \
                 patch.multiple(audit,create=True,uids={0},local_groups={0}):
             audit.files()
@@ -123,6 +132,13 @@ class RockyTests(unittest.TestCase):
             audit.results.clear()
             self.scan({"log":(mode,0,0)} if mode else {},error)
             self.assertEqual(audit.results[67][0],state)
+
+    def test_log_mount(self):
+        self.scan({"log":(0o644,0,0)},mount=True)
+        self.check_manual(67,"마운트 제외 1개")
+        audit.results.clear()
+        self.scan({"log":(0o666,0,0)},mount=True)
+        self.assertEqual(audit.results[67][0],audit.BAD)
 
     def test_firewall_scope(self):
         responses = ["PRIVATE\n  interfaces: PRIVATE", "rule service name=PRIVATE accept\nrule source address=PRIVATE accept",
