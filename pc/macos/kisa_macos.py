@@ -9,6 +9,7 @@ import sys
 VERSION = "1.0.0"
 OK, BAD, ASK = "양호", "취약", "수동 확인"
 FIREWALL = "/usr/libexec/ApplicationFirewall/socketfilterfw"
+SPCTL_STATUS = ("/usr/sbin/spctl", "--status")
 CSRUTIL = "/usr/bin/csrutil"
 SYSCTL = "/usr/sbin/sysctl"
 
@@ -21,6 +22,12 @@ def check(args, enabled, disabled, *, expect_on=True):
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             timeout=5, check=True,
         )
+    except subprocess.CalledProcessError as error:
+        # spctl uses exit status 1 to report disabled assessments.
+        if (args == SPCTL_STATUS and error.returncode == 1
+                and error.stderr == b"" and error.stdout.strip() in disabled):
+            return BAD, "꺼짐"
+        return ASK, "상태 조회 실패"
     except (OSError, subprocess.SubprocessError):
         return ASK, "상태 조회 실패"
     if result.stderr:
@@ -54,7 +61,7 @@ def collect():
         ("MACOS-01", "응용 프로그램 방화벽", firewall),
         ("MACOS-02", "방화벽 은폐 모드", stealth),
         ("MACOS-03", "Gatekeeper 앱 평가", check(
-            ("/usr/sbin/spctl", "--status"),
+            SPCTL_STATUS,
             (b"assessments enabled",), (b"assessments disabled",))),
         ("MACOS-04", "시스템 무결성 보호(SIP)", check(
             (CSRUTIL, "status"),

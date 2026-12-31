@@ -80,6 +80,19 @@ class MacTests(unittest.TestCase):
         self.assertEqual(rows[1:], [["취약", "꺼짐"]] * 5 + [["취약", "켜짐"]] * 2)
         self.assertEqual(total, "# {'양호': 1, '취약': 7}")
 
+    def test_gatekeeper_disabled_exit_status(self):
+        cmd, enabled, disabled = CASES[2]
+        for code, output, stderr, expected in [
+            (1, disabled + b"\n", b"", "취약"),
+            (1, enabled, b"", "수동 확인"),
+            (1, disabled, b"PRIVATE", "수동 확인"),
+            (2, disabled, b"", "수동 확인"),
+        ]:
+            with self.subTest(code=code, output=output, stderr=stderr):
+                error = subprocess.CalledProcessError(code, cmd, output=output, stderr=stderr)
+                rows, _ = self.report({cmd: error})
+                self.assertEqual(rows[2][0], expected)
+
     def test_firewall_and_stealth_dependency(self):
         cmd, _, disabled = CASES[0]
         for value, state in [(disabled, "취약"), (b"Firewall is enabled. (State = 0)", "수동 확인")]:
