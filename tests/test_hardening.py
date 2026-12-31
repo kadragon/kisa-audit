@@ -18,6 +18,8 @@ real_run = h.run
 
 class Controls(unittest.TestCase):
     def setUp(self):
+        previous = os.umask(0o022)
+        self.addCleanup(os.umask, previous)
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.output = self.enterContext(redirect_stdout(io.StringIO()))
         self.enterContext(patch.multiple(h, ROOT=self.root, OWNER=os.getuid(), GROUP=os.getgid()))
