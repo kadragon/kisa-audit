@@ -65,6 +65,8 @@ class Controls(unittest.TestCase):
             banner = "/etc/issue.net" if h.BANNER in conf else "none"
             return (f"permitrootlogin {root}\nauthenticationmethods {auth}\n"
                     f"pubkeyauthentication yes\nbanner {banner}")
+        if a[0] == "rpm":
+            return "audit"
         if a[0] == "auditctl":
             if a[1] == "-s":
                 return "enabled 1"
@@ -146,8 +148,8 @@ class Controls(unittest.TestCase):
 
     def test_banner(self):
         self.put(h.SSH)
-        remote = self.put(h.NOTICE, "Old notice")
-        local = self.put("etc/issue", "Old notice")
+        remote = self.put(h.NOTICE, h.STOCK_NOTICE)
+        local = self.put("etc/issue", h.STOCK_NOTICE + "\n")
         wtmp = self.put("var/log/wtmp", "PRIVATE", 0o664)
         lastlog = self.put("var/log/lastlog", "PRIVATE", 0o664)
         btmp = self.put("var/log/btmp", "PRIVATE", 0o644)
@@ -156,6 +158,46 @@ class Controls(unittest.TestCase):
             self.assertEqual(changed[str(notice)][0], h.WARNING.encode())
         for log, mode in ((wtmp, 0o644), (lastlog, 0o644), (btmp, 0o640)):
             self.assertEqual(changed[str(log)], (b"PRIVATE", mode))
+
+    def test_cockpit_notice_preserved(self):
+        self.put(h.SSH)
+        link = self.root / "etc/issue.d/cockpit.issue"
+        link.parent.mkdir()
+        link.symlink_to("../../run/cockpit/issue")
+        generated = self.put("run/cockpit/issue", "Web console: https://localhost:9090/\n\n")
+        inode = generated.stat().st_ino
+        changed = self.cycle("login-banner")
+        self.assertEqual(changed[str(generated)], (generated.read_bytes(), 0o644))
+        self.assertEqual(generated.stat().st_ino, inode)
+        self.assertEqual(os.readlink(link), "../../run/cockpit/issue")
+        extra = self.put("etc/issue.d/custom.issue", "Other")
+        with self.assertRaises(h.Stop):
+            self.build("login-banner")
+        extra.unlink()
+        plan = self.build("login-banner")
+        generated.write_text("Other")
+        with self.assertRaises(h.Stop):
+            plan.apply(False)
+        with self.assertRaises(h.Stop):
+            self.build("login-banner")
+        generated.unlink()
+        generated.symlink_to(self.put("run/other", "Web console: https://localhost:9090/\n\n"))
+        with self.assertRaises(h.Stop):
+            self.build("login-banner")
+        link.unlink()
+        link.symlink_to("../../run/other")
+        with self.assertRaises(h.Stop):
+            self.build("login-banner")
+
+    def test_custom_notices_refused(self):
+        self.put(h.SSH)
+        for name in (h.NOTICE, "etc/issue"):
+            custom = self.put(name, "Existing policy")
+            with self.assertRaises(h.Stop):
+                self.build("login-banner")
+            self.assertEqual(custom.read_text(), "Existing policy")
+            custom.unlink()
+        self.assertFalse(h.path(h.STORE).exists())
 
     def test_permissions_reaudit(self):
         spec = importlib.util.spec_from_file_location("audit", src.parents[1] / "kisa_rocky.py")
@@ -235,6 +277,35 @@ class Controls(unittest.TestCase):
             with self.assertRaises(h.Stop):
                 self.build("auditd")
 
+    def test_audit_cloud_scope(self):
+        for name in ("passwd", "group", "shadow", "gshadow", "sudoers", "localtime"):
+            self.put("etc/" + name)
+        for directory in ("security", "pam.d", "ssh", "sudoers.d", "audit/rules.d"):
+            (self.root / "etc" / directory).mkdir(parents=True)
+        self.put("etc/audit/auditd.conf", "max_log_file_action = ROTATE\n")
+        changed = self.cycle("auditd")
+        rules = changed[str(self.root / h.RULES)][0].decode().splitlines()
+        self.assertEqual(len(rules), 13)
+        self.assertNotIn("firewalld", " ".join(rules))
+        self.assertIn("firewalld", self.output.getvalue())
+        self.assertEqual(self.live, ["-w /other -p wa -k other"])
+        for command, output in (("rpm", ""), ("rpm", "audit\nfirewalld"), ("systemctl", "firewalld.service")):
+            with self.subTest(command=command, output=output):
+                self.commands.side_effect = lambda *a: output if a[0] == command else self.run_command(*a)
+                with self.assertRaises(h.Stop):
+                    h.audit_rules()
+        self.commands.side_effect = self.run_command
+        firewalld = self.root / "etc/firewalld"
+        firewalld.symlink_to("missing")
+        with self.assertRaises(h.Stop):
+            h.audit_rules()
+        firewalld.unlink()
+        firewalld.mkdir()
+        self.assertIn("-w /etc/firewalld -p wa -k kisa_changes", h.audit_rules())
+        (self.root / "etc/shadow").unlink()
+        with self.assertRaises(h.Stop):
+            h.audit_rules()
+
     def logs(self):
         self.put("etc/logrotate.conf", "weekly\nrotate 4\ninclude /etc/logrotate.d\n")
         self.put(h.ROTATE, h.HEADER + " /var/log/maillog /var/log/spooler\n{\n"
@@ -242,6 +313,20 @@ class Controls(unittest.TestCase):
                  "    endscript\n}\n")
         for log in h.LOGS:
             self.put("var/log/" + log, "PRIVATE")
+
+    def test_stock_postrotate_only(self):
+        stock_hook = "/usr/bin/systemctl reload rsyslog.service >/dev/null 2>&1 || true"
+        self.logs()
+        rule = h.path(h.ROTATE)
+        stock = rule.read_text().replace("/usr/bin/systemctl kill -s HUP rsyslog.service", stock_hook)
+        rule.write_text(stock)
+        changed = self.cycle("log-retention")
+        self.assertEqual(changed[str(rule)][0].decode().count(stock_hook), 2)
+        for extra in ("; other", "\n    other", "#$(other)", " && other", " \\\n    other"):
+            with self.subTest(extra=extra), self.assertRaises(h.Stop):
+                h.rotation(stock.replace(stock_hook, stock_hook + extra))
+        with self.assertRaises(h.Stop):
+            h.rotation(stock.replace("rsyslog.service", "other.service"))
 
     def test_rsyslog_stalled_after_flush(self):
         self.logs()
