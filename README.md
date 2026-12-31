@@ -14,7 +14,7 @@
 
 ### Rocky Linux 검토 자료
 
-- [Rocky 10.3 격리 검증과 배포 전 확인 사항](docs/verification.md)
+- [Rocky 10.3 격리 VM 회귀 검사 실행과 배포 전 확인 사항](docs/verification.md)
 - [항목별 근거와 수동 검증](docs/KISA-2026.md)
 - [중단 원인과 복구 절차](docs/troubleshooting.md)
 

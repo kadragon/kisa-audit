@@ -136,6 +136,14 @@ class Controls(unittest.TestCase):
             for user in ("root", self.args.admin) for addr in (self.args.address, "192.0.2.1")
         })
 
+    def test_loopback_cannot_confirm_ssh_access(self):
+        self.put(h.SSH)
+        for address in ("127.0.0.1", "::1"):
+            self.args.address = address
+            with self.subTest(address=address), self.assertRaises(h.Stop):
+                self.build("ssh")
+        self.assertFalse(h.path(h.STORE).exists())
+
     def test_ssh_effective_mismatch(self):
         self.put(h.SSH, "PermitRootLogin yes\n")
         self.bad_ssh = True
