@@ -318,20 +318,22 @@ def locks_tmout(line):
 def path_assignments(line):
     if "PATH" not in line:
         return
-    lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|")
-    lexer.whitespace_split = True
-    try:
-        for word in lexer:
-            name, sep, value = word.partition("=")
-            if sep and name in ("PATH", "PATH+"):
-                parts = value.split(":")
-                if name == "PATH+":
-                    # The first fragment extends the previous PATH's last entry.
-                    parts = parts[1:]
-                yield any(x in ("", ".", "./") for x in parts), "$" in value
-    except ValueError:
-        # Ignore incomplete quotes and continuations on this line.
-        return
+    # Keep quotes on the name so a quoted command argument cannot become an assignment.
+    words = re.findall(r"""(?:[^\s;&|'"\\]|\\.?|'[^']*'|"(?:[^"\\]|\\.)*"|['"])+""", line)
+    for word in words:
+        name, sep, value = word.partition("=")
+        if not sep or name not in ("PATH", "PATH+"):
+            continue
+        try:
+            value = "".join(shlex.split(value))
+        except ValueError:
+            # Preserve the visible fragment of a continued or truncated assignment.
+            value = value.strip("'\"")
+        parts = value.split(":")
+        if name == "PATH+":
+            # The first fragment extends the previous PATH's last entry.
+            parts = parts[1:]
+        yield any(x in ("", ".", "./") for x in parts), "$" in value
 
 
 def defaults():

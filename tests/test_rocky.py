@@ -98,7 +98,11 @@ class RockyTests(unittest.TestCase):
                 ('PATH="/PRIVATE tools/bin:$PATH";PATH+=":/more tools"', 2, 0, 1),
                 ("PATH=/PRIVATE::.; PATH+=:/bin:", 2, 2, 0),
                 ('OTHER="text PATH=:."; MYPATH+=:.', 0, 0, 0),
-                ('PATH="unfinished\nPATH=$(PRIVATE)', 1, 0, 1)]:
+                ('echo "PATH=.:$PATH"; su -c "PATH=.:$PATH cmd"', 0, 0, 0),
+                ('PATH="/PRIVATE:.:\\\n/opt/bin"', 1, 1, 0),
+                ('PATH="$PATH:.\n"; PATH=/PRIVATE', 2, 1, 1),
+                ('PATH="${PATH#:}:/PRIVATE"', 1, 0, 1),
+                ('PATH="unfinished\nPATH=$(PRIVATE)', 2, 0, 1)]:
             with self.subTest(line=line):
                 audit.results.clear()
                 with patch.object(audit, "read", side_effect=lambda p: line if str(p)=="/etc/profile" else ""), \
