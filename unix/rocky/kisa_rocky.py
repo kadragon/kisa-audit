@@ -443,6 +443,8 @@ def journal_policy(base):
                     dropins[p.name] = p
         except FileNotFoundError:
             continue
+        except OSError:
+            return "?", "?", len(dropins)
     values = {}
     for source in [None, *sorted(dropins)]:
         if source is None:

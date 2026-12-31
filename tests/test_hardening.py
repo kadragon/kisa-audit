@@ -13,6 +13,7 @@ src = Path(__file__).resolve().parents[1] / "unix/rocky/hardening/harden.py"
 spec = importlib.util.spec_from_file_location("harden", src)
 h = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h)
+real_run = h.run
 
 
 class Controls(unittest.TestCase):
@@ -268,3 +269,59 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(h.Stop, "immutable"):
             self.build("auditd")
         self.assertFalse(h.path(h.STORE).exists())
+
+    def test_disconnect_rolls_back_and_shields_restore(self):
+        self.logs()
+        before = self.snapshot()
+        observed = []
+
+        def disconnect(*a):
+            if a[0] == "logger":
+                h.signal.getsignal(h.signal.SIGHUP)(h.signal.SIGHUP, None)
+            if a == ("systemctl", "restart", "systemd-journald"):
+                observed.append(h.signal.getsignal(h.signal.SIGTERM))
+            return self.run_command(*a)
+
+        previous = h.signal.getsignal(h.signal.SIGHUP)
+        self.commands.side_effect = disconnect
+        with self.assertRaisesRegex(h.Stop, "Interrupted"):
+            self.build("log-retention").apply(False)
+        self.assertEqual(observed, [h.interrupted, h.signal.SIG_IGN])
+        self.assertEqual(h.signal.getsignal(h.signal.SIGHUP), previous)
+        self.assertEqual(before, self.snapshot())
+
+    def test_unchanged_ssh_still_reloads(self):
+        self.put(h.SSH, "PermitRootLogin no\n" + h.INCLUDE + "\n")
+        self.put(h.MATCH, "Match Address 192.0.2.9\n    AuthenticationMethods publickey\n", 0o600)
+        self.build("ssh").apply(False)
+        self.commands.assert_any_call("systemctl", "reload", "sshd")
+        self.assertFalse(h.path(h.STORE).exists())
+
+    def test_concurrent_change_preserved(self):
+        config = self.put(h.SSH, "PermitRootLogin yes\n")
+        plan = self.build("ssh")
+        config.write_text("# external change\n")
+        with self.assertRaisesRegex(h.Stop, "Concurrent change"):
+            plan.apply(False)
+        self.assertFalse(h.path(h.MATCH).exists())
+        self.assertEqual(config.read_text(), "# external change\n")
+
+    def test_dropin_mode_with_private_umask(self):
+        self.logs()
+        previous = os.umask(0o077)
+        try:
+            self.build("log-retention").apply(False)
+        finally:
+            os.umask(previous)
+        self.assertEqual(h.path(h.JOURNAL).stat().st_mode & 0o777, 0o755)
+
+    def test_mapped_peer_rejected(self):
+        self.put(h.SSH)
+        self.args.address = "::ffff:192.0.2.9"
+        with self.assertRaisesRegex(h.Stop, "native"):
+            self.build("ssh")
+
+    def test_log_decoding_tolerates_legacy_text(self):
+        with patch.object(h.subprocess, "check_output", return_value="marker") as command:
+            self.assertEqual(real_run("tail", "-n", "500", "/var/log/messages"), "marker")
+            self.assertEqual(command.call_args.kwargs["errors"], "replace")

@@ -190,6 +190,12 @@ class RockyTests(unittest.TestCase):
             audit.log_policy({"rsyslog","systemd-journald"})
         self.check_manual(66,"선택자 1건","Storage=persistent","보존·용량 지시 1건","순환=weekly, rotate=4")
 
+    def test_journal_denied_preserves_rotation_evidence(self):
+        with patch.object(Path, "iterdir", side_effect=PermissionError), \
+                patch.object(audit, "settings", side_effect=[[], [], ["weekly", "rotate 4"], None]):
+            audit.log_policy({"rsyslog"})
+        self.check_manual(66, "Storage=?", "rsyslog=True", "전역 순환=weekly, rotate=4")
+
     def test_rotation_overrides(self):
         with tempfile.TemporaryDirectory() as tmp:
             drop = Path(tmp)/"90-private.conf"

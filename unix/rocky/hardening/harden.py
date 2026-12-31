@@ -12,6 +12,7 @@ import platform
 import pwd
 import re
 import secrets
+import signal
 import stat
 import subprocess
 import sys
@@ -43,7 +44,8 @@ def require(condition, reason="Unsupported configuration or conflicting policy")
 def run(*args):
     try:
         return subprocess.check_output(args, cwd="/", env=ENV, stdin=subprocess.DEVNULL,
-                                       stderr=subprocess.DEVNULL, timeout=40, text=True).strip()
+                                       stderr=subprocess.DEVNULL, timeout=40, text=True,
+                                       errors="replace" if args[0] == "tail" else "strict").strip()
     except (OSError, subprocess.SubprocessError, UnicodeError):
         raise Stop("Command failed: " + args[0]) from None
 
@@ -122,6 +124,22 @@ def write(name, data):
             tmp.unlink(missing_ok=True)
 
 
+def interrupted(signum, frame):
+    raise Stop("Interrupted")
+
+
+@contextlib.contextmanager
+def signals(handler):
+    previous = {}
+    try:
+        for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+            previous[sig] = signal.signal(sig, handler)
+        yield
+    finally:
+        for sig, old in previous.items():
+            signal.signal(sig, old)
+
+
 class Plan:
     def __init__(self, kind):
         self.kind = kind
@@ -149,6 +167,7 @@ class Plan:
         if old != target:
             self.items[name] = (old, target)
 
+    @signals(interrupted)
     def apply(self, preview):
         changed = bool(self.items or self.extra.get("features"))
         print(self.kind, "planned file changes:", len(self.items),
@@ -166,6 +185,8 @@ class Plan:
         if not changed:
             if self.installed:
                 self.installed()
+            # A previous process may have stopped between installation and activation.
+            activate(self.kind, self.extra, False)
             verify(self.kind)
             print("Already configured")
             return
@@ -185,27 +206,33 @@ class Plan:
             f.flush()
             os.fsync(f.fileno())
         print("Backup:", token, flush=True)
+        touched = set()
+        activating = False
         try:
             if self.extra.get("directory"):
                 path(JOURNAL).mkdir(mode=0o755)
+                path(JOURNAL).chmod(0o755)
             for name, (old, target) in self.items.items():
                 require(state(name, "text" not in target) == old, "Concurrent change")
+                touched.add(name)
                 write(name, target)
                 require(state(name, "text" not in target) == target)
             if self.installed:
                 self.installed()
+            activating = True
             activate(self.kind, self.extra, False)
             verify(self.kind)
         except BaseException:
             try:
-                restore(token)
+                restore(token, touched=touched, reactivate=activating)
             except BaseException:
                 raise Stop("Rollback incomplete; inspect backup from console") from None
             raise
         print("Applied and verified")
 
 
-def restore(token, preview=False):
+@signals(signal.SIG_IGN)
+def restore(token, preview=False, touched=None, reactivate=True):
     require(re.fullmatch("[0-9a-f]{24}", token))
     for name in (STORE, STORE + "/" + token):
         require(stat.S_IMODE(path(name).stat().st_mode) == 0o700)
@@ -215,13 +242,15 @@ def restore(token, preview=False):
     kind, extra = record["kind"], record["extra"]
     pending = []
     for name, (old, digest) in record["entries"].items():
+        if touched is not None and name not in touched:
+            continue
         now = state(name, old is not None and "text" not in old)
         if now != old:
             require(fingerprint(now) == digest, "Restore refused: file changed")
             pending.append((name, old))
-    if extra.get("features"):
+    if reactivate and extra.get("features"):
         require(profile() in [extra["features"], extra["desired"]])
-    if kind == "auditd":
+    if reactivate and kind == "auditd":
         audit_status()
     if preview:
         print(kind, "restore file changes:", len(pending))
@@ -231,7 +260,8 @@ def restore(token, preview=False):
         require(state(name, old is not None and "text" not in old) == old)
     if extra.get("directory") and path(JOURNAL).exists() and not any(path(JOURNAL).iterdir()):
         path(JOURNAL).rmdir()
-    activate(kind, extra, True)
+    if reactivate:
+        activate(kind, extra, True)
     print("Restored", kind)
 
 
@@ -325,6 +355,7 @@ def ssh(plan, args):
         user = pwd.getpwnam(args.admin)
         require(user.pw_uid >= 1000 and user.pw_shell in ("/bin/bash", "/bin/sh", "/usr/bin/bash"))
         ip = ipaddress.ip_address(args.address)
+        require(not getattr(ip, "ipv4_mapped", None), "Use a native source address")
         require(not (ip.is_unspecified or ip.is_multicast or ip.is_loopback or "%" in args.address))
         require(not args.apply or args.access_checked, "Confirm console, sudo and fresh key login first")
         address = str(ip)
