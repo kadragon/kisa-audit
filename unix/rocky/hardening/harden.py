@@ -124,16 +124,23 @@ def write(name, data):
             tmp.unlink(missing_ok=True)
 
 
-def interrupted(signum, frame):
-    raise Stop("Interrupted")
-
-
 @contextlib.contextmanager
-def signals(handler):
+def signals(recovering=False):
+    watched = (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)
+    armed = True
+
+    def interrupted(signum, frame):
+        nonlocal armed
+        # A second Python handler can already be pending when the first one runs.
+        if not armed:
+            return
+        armed = False
+        raise Stop("Interrupted")
+
     previous = {}
     try:
-        for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
-            previous[sig] = signal.signal(sig, handler)
+        for sig in watched:
+            previous[sig] = signal.signal(sig, signal.SIG_IGN if recovering else interrupted)
         yield
     finally:
         for sig, old in previous.items():
@@ -167,7 +174,7 @@ class Plan:
         if old != target:
             self.items[name] = (old, target)
 
-    @signals(interrupted)
+    @signals()
     def apply(self, preview):
         changed = bool(self.items or self.extra.get("features"))
         print(self.kind, "planned file changes:", len(self.items),
@@ -231,7 +238,7 @@ class Plan:
         print("Applied and verified")
 
 
-@signals(signal.SIG_IGN)
+@signals(recovering=True)
 def restore(token, preview=False, touched=None, reactivate=True):
     require(re.fullmatch("[0-9a-f]{24}", token))
     for name in (STORE, STORE + "/" + token):

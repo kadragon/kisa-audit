@@ -286,7 +286,9 @@ class Controls(unittest.TestCase):
         self.commands.side_effect = disconnect
         with self.assertRaisesRegex(h.Stop, "Interrupted"):
             self.build("log-retention").apply(False)
-        self.assertEqual(observed, [h.interrupted, h.signal.SIG_IGN])
+        self.assertEqual(len(observed), 2)
+        self.assertTrue(callable(observed[0]))
+        self.assertEqual(observed[1], h.signal.SIG_IGN)
         self.assertEqual(h.signal.getsignal(h.signal.SIGHUP), previous)
         self.assertEqual(before, self.snapshot())
 
@@ -325,3 +327,25 @@ class Controls(unittest.TestCase):
         with patch.object(h.subprocess, "check_output", return_value="marker") as command:
             self.assertEqual(real_run("tail", "-n", "500", "/var/log/messages"), "marker")
             self.assertEqual(command.call_args.kwargs["errors"], "replace")
+
+    def test_paired_shutdown_signals(self):
+        self.logs()
+        before = self.snapshot()
+        sig = h.signal
+
+        def during_sleep(_):
+            # Queue both signals on this test thread before dispatching either.
+            pair = {sig.SIGTERM, sig.SIGHUP}
+            self.assertTrue(all(callable(sig.getsignal(s)) for s in pair))
+            original = sig.pthread_sigmask(sig.SIG_BLOCK, pair)
+            try:
+                for s in pair:
+                    sig.raise_signal(s)
+            finally:
+                sig.pthread_sigmask(sig.SIG_SETMASK, original)
+
+        h.time.sleep.side_effect = during_sleep
+        with self.assertRaisesRegex(h.Stop, "Interrupted"):
+            self.build("log-retention").apply(False)
+        self.assertEqual(before, self.snapshot())
+        self.assertEqual(self.restarts, 1)
