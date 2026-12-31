@@ -76,7 +76,12 @@ function Get-PCResult($Number) {
                 if ($line -match '^\s*(?:Maximum password age \(days\)|최대 암호 사용 기간\s*\(일\))\s*:\s*([0-9]{1,5}|Unlimited|제한 없음)\s*$') {
                     $age = $Matches[1]
                     if ($age -match '^[0-9]+$' -and [int]$age -in 1..90) {
-                        return '양호', "로컬 최대 암호 사용 기간 ${age}일, 계정별 예외 별도 확인"
+                        $users = @(Get-CimInstance Win32_UserAccount -Filter 'LocalAccount=True AND Disabled=False' -Property PasswordExpires)
+                        $exceptions = @($users | Where-Object { $_.PasswordExpires -ne $true }).Count
+                        if ($users.Count -eq 0 -or $exceptions -gt 0) {
+                            return '수동 확인', "로컬 최대 ${age}일, 활성 로컬 계정 $($users.Count)개 중 만료 예외·미확인 ${exceptions}개"
+                        }
+                        return '양호', "로컬 최대 암호 사용 기간 ${age}일, 활성 로컬 계정 만료 예외 없음"
                     }
                     return '취약', '로컬 최대 암호 사용 기간 제한 없음 또는 90일 초과'
                 }
@@ -175,8 +180,10 @@ function Get-PCResult($Number) {
 }
 
 function Test-WindowsFirewall {
-    $fw = New-Object -ComObject HNetCfg.FwPolicy2
-    $fw.FirewallEnabled(1) -and $fw.FirewallEnabled(2) -and $fw.FirewallEnabled(4) -and
+    $enabled = @(Get-NetFirewallProfile -PolicyStore ActiveStore |
+        Where-Object { [string]$_.Enabled -eq 'True' } |
+        ForEach-Object { $_.Name })
+    'Domain' -in $enabled -and 'Private' -in $enabled -and 'Public' -in $enabled -and
         (Get-Service MpsSvc).Status -eq 'Running'
 }
 

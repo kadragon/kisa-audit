@@ -13,11 +13,17 @@ $fake = "PrivateUser`tC:\PrivateFile`nPrivateHost"
 $policy = @{SecurityLevel=0; AutoShareWks=0; fAllowUnsolicited=0; fAllowToGetHelp=0}
 $desktop = @{ScreenSaveActive='1'; ScreenSaverIsSecure='1'; ScreenSaveTimeOut='600'; 'SCRNSAVE.EXE'="$fake.scr"}
 $shares = @()
+$localUsers = @(@{PasswordExpires=$true})
+$profiles = @()
 $denied = $false
 
 function Get-CimInstance($ClassName, $Property, $Filter, $Namespace) {
     switch ($ClassName) {
         Win32_OperatingSystem { [pscustomobject]$os }
+        Win32_UserAccount {
+            if ($Filter -ne 'LocalAccount=True AND Disabled=False') { throw 'Expected enabled local accounts' }
+            $localUsers
+        }
         Win32_Volume { foreach ($fs in $filesystems) { [pscustomobject]@{FileSystem=$fs; Name=$fake} } }
         Win32_Share { $shares }
         Win32_Service { throw $fake }
@@ -32,7 +38,11 @@ function Read-Setting($Hive, $Path, $Name, $Kind, [switch]$RequireKey) {
     $script:policy[$Name]
 }
 function Read-AccountPolicy { $accounts }
-function Test-WindowsFirewall { $false }
+function Get-NetFirewallProfile($PolicyStore) {
+    Assert-Equal $PolicyStore 'ActiveStore' 'effective firewall profiles'
+    $profiles
+}
+function Get-Service($Name) { @{Status='Running'} }
 
 function Assert-Result($Number, $Expected) {
     $result = Get-PCResult $Number
@@ -74,6 +84,12 @@ for ($i = 1; $i -le 18; $i++) {
 Assert-Equal $report[-1] "# {'양호': 8, '수동 확인': 10}" 'totals'
 Assert-Equal (($report -join '') -match 'Private') $false 'sensitive output'
 
+$localUsers += @{PasswordExpires=$false; Name=$fake}
+Assert-Result 1 '수동 확인'
+$localUsers = @(@{PasswordExpires=$null})
+Assert-Result 1 '수동 확인'
+$localUsers = @()
+Assert-Result 1 '수동 확인'
 $accounts = '최대 암호 사용 기간(일): 91', '최소 암호 길이: 7'
 Assert-Result 1 '취약'
 Assert-Result 2 '취약'
@@ -97,6 +113,12 @@ $policy.AutoAdminLogon = '0'
 Assert-Result 12 '양호'
 $policy.AutoAdminLogon = $fake
 Assert-Result 12 '수동 확인'
+$profiles = @(@{Name='Domain'; Enabled='True'}, @{Name='Private'; Enabled='True'}, @{Name='Public'; Enabled='True'})
+Assert-Result 15 '양호'
+$profiles[0].Enabled = 'False'
+Assert-Result 15 '수동 확인'
+$profiles[0].Enabled = 'NotConfigured'
+Assert-Result 15 '수동 확인'
 $desktop.ScreenSaveTimeOut = '601'
 Assert-Result 16 '취약'
 $policy.ScreenSaveTimeOut = '60'
