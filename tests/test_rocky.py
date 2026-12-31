@@ -185,10 +185,27 @@ class RockyTests(unittest.TestCase):
             self.check_manual(64,expected,"Critical 1")
 
     def test_log_policy(self):
-        with patch.object(audit,"settings",side_effect=[["authpriv.* PRIVATE"],["Storage=persistent",
-                          "MaxRetentionSec=PRIVATE"],["weekly","rotate 4"]]):
+        with patch.object(Path,"iterdir",return_value=[]), patch.object(audit,"settings",side_effect=[["authpriv.* PRIVATE"],["Storage=persistent",
+                          "MaxRetentionSec=PRIVATE"],["weekly","rotate 4"],None]):
             audit.log_policy({"rsyslog","systemd-journald"})
         self.check_manual(66,"선택자 1건","Storage=persistent","보존·용량 지시 1건","순환=weekly, rotate=4")
+
+    def test_rotation_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drop = Path(tmp)/"90-private.conf"
+            drop.write_text("[Journal]\nStorage=persistent\nSystemMaxUse=2G\n")
+            rows = [[], ["[Journal]", "Storage=volatile"], ["weekly", "rotate 4", "include /etc/logrotate.d"],
+                    ["/var/log/PRIVATE {", "rotate 8", "}", "/var/log/messages", "/var/log/secure /var/log/cron {",
+                     "weekly", "rotate 53", "postrotate", "rotate 99", "endscript", "}"], audit.active(drop)]
+            data = dict(zip(["/etc/rsyslog.conf", "/etc/systemd/journald.conf", "/etc/logrotate.conf",
+                             "/etc/logrotate.d/rsyslog", drop], rows))
+            with patch.object(Path, "iterdir", return_value=[drop]), patch.object(audit, "settings", side_effect=data.__getitem__):
+                audit.log_policy(set())
+            self.check_manual(66, "전역 순환=weekly, rotate=4", "Storage=persistent", "드롭인 1개",
+                              "messages=weekly, rotate=53", "secure=weekly, rotate=53", "cron=weekly, rotate=53")
+            self.assertNotIn("rotate=99", audit.results[66][1])
+        self.assertIn("보류", audit.log_blocks(["/var/log/messages {", "rotate 53"]))
+        self.assertIn("messages=?", audit.log_blocks(["/var/log/messages {", "}"] * 2))
 
     def test_banner(self):
         for data,expected,state in [("WARNING PRIVATE","경고 문구 후보 있음",audit.ASK),
@@ -226,13 +243,15 @@ class RockyTests(unittest.TestCase):
             for key in [keys] if isinstance(keys,int) else keys:
                 audit.manual(key,"offline\tevidence\nonly")
         out = io.StringIO()
+        self.enterContext(patch.multiple(audit, create=True, users=[], groups=[], interactive=[],
+                                         uids=set(), gids=set(), local_groups=set()))
         with patch.object(audit.platform,"freedesktop_os_release",return_value={"ID":"rocky","VERSION_ID":"10"}), \
                 patch.object(audit,"read",side_effect=data.__getitem__), patch.object(audit,"attempt",side_effect=fill), \
                 patch.object(audit.os,"uname",return_value=SimpleNamespace(nodename="PRIVATE")), redirect_stdout(out):
             audit.main()
         lines = out.getvalue().splitlines()
         self.assertNotIn("PRIVATE",out.getvalue())
-        self.assertIn("v1.2",lines[0])
+        self.assertIn("v1.3",lines[0])
         self.assertEqual(len(lines),71)
         for n,line in enumerate(lines[3:-1],1):
             self.assertEqual(len(line.split("\t")),6)
