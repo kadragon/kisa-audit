@@ -257,7 +257,9 @@ class RockyTests(unittest.TestCase):
                     patch.object(audit,"cmd",return_value="PRIVATE Critical/Sec. PRIVATE") as cmd:
                 audit.patch()
             self.assertIn("-C",run.call_args.args[0])
+            self.assertIn("--security",run.call_args.args[0])
             self.assertIn("-C",cmd.call_args.args)
+            self.assertIn("--security",cmd.call_args.args)
             self.check_manual(64,expected,"Critical 1")
 
     def test_patch_obsoletes(self):
