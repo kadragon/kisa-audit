@@ -87,7 +87,33 @@ class RockyTests(unittest.TestCase):
             audit.defaults()
         self.check_manual(12,"1~600초 1건, 범위 밖 1건, readonly 1건")
         self.check_manual(14,"PATH 대입 2건", "현재·빈 경로 포함 1건")
-        self.check_manual(30,"UMASK=022","0022 비트 누락 1건","pam_umask 1건","미확인 1")
+        self.check_manual(30,"UMASK=022","0022 비트 누락 1건","pam_umask","system-auth 1건",
+                          "password-auth 조회 실패","postlogin 조회 실패","실제 적용 미확인")
+
+    def test_umask_postlogin(self):
+        for postlogin, expected in [
+                ("session optional pam_umask.so silent # PRIVATE", "1건"),
+                ("-session [default=ignore] /usr/lib64/security/pam_umask.so\n"
+                 "session required pam_umask.so", "2건"),
+                ("# session optional pam_umask.so\nauth optional pam_umask.so\n"
+                 "session optional pam_other.so pam_umask.so", "0건"),
+                (None, "조회 실패")]:
+            with self.subTest(expected=expected):
+                audit.results.clear()
+                def synthetic(path):
+                    if path == "/etc/pam.d/postlogin":
+                        if postlogin is None:
+                            raise PermissionError("PRIVATE")
+                        return postlogin
+                    return {"/etc/login.defs":"UMASK 022",
+                            "/etc/pam.d/system-auth":"session include postlogin",
+                            "/etc/pam.d/password-auth":"session required pam_unix.so"}[path]
+                with patch.object(audit,"read",side_effect=synthetic), \
+                        patch.object(Path,"glob",return_value=[]), patch.object(Path,"is_symlink",return_value=False), \
+                        patch.object(Path,"is_file",return_value=False), patch.object(audit,"cmd",side_effect=AssertionError):
+                    audit.defaults()
+                self.check_manual(30,"pam_umask","system-auth 0건","password-auth 0건",
+                                  f"postlogin {expected}","실제 적용 미확인")
 
     def test_extended_pam_control(self):
         def config(path):

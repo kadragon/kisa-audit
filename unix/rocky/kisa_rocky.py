@@ -297,11 +297,19 @@ def defaults():
     login = settings("/etc/login.defs")
     masks = [v for line in login or [] for v in re.findall(r"^UMASK\s+([0-7]{3,4})$", line)]
     shell = [int(v,8) for line in lines for v in re.findall(r"\bumask\s+([0-7]{3,4})(?=[;\s]|$)", line)]
-    pam = [settings("/etc/pam.d/"+name) for name in ("system-auth","password-auth")]
-    count = sum("pam_umask.so" in s.split() and s.split()[0]=="session" for stack in pam for s in stack or [])
+    session_umask = re.compile(r"^-?session\s+(?:required|requisite|sufficient|optional|\[[^]]+\])"
+                               r"\s+(?:/\S*/)?pam_umask\.so(?:\s|$)")
+    pam = []
+    for name in ("system-auth", "password-auth", "postlogin"):
+        stack = settings("/etc/pam.d/" + name)
+        if stack is None:
+            pam.append(f"{name} 조회 실패")
+        else:
+            count = sum(bool(session_umask.match(line)) for line in stack)
+            pam.append(f"{name} {count}건")
     manual(30, f"{scope}, login.defs UMASK={masks[0] if len(masks)==1 else '?'}, 셸 명시 {len(shell)}건 중 "
-           f"0022 비트 누락 {sum(v & 0o022 != 0o022 for v in shell)}건, pam_umask {count}건 "
-           f"(스택 미확인 {pam.count(None)}) · 실제 적용 확인")
+           f"0022 비트 누락 {sum(v & 0o022 != 0o022 for v in shell)}건, pam_umask 세션 직접 선언 "
+           f"({', '.join(pam)}) · 로그인 시 실제 적용 미확인")
 
 
 def files():

@@ -64,7 +64,7 @@ These 15 controls stay manual even when a count is zero. Subcategories can overl
 | Controls | Local observations | Confirm separately |
 | --- | --- | --- |
 | U-07, U-08, U-09, U-11 | UID bands, missing descriptions, explicit and primary administrative memberships, locally unresolved members, empty groups, empty or unlisted shells | Account purpose, service identities, group ownership and approved access |
-| U-12, U-14, U-30 | Static TMOUT and readonly declarations, empty or current PATH components, variable references, numeric umask bits, login.defs and PAM session markers | Conditional branches, overrides and the effective login environment. No shell startup files run. |
+| U-12, U-14, U-30 | Static TMOUT and readonly declarations, empty or current PATH components, variable references, numeric umask bits and login.defs. U-30 reports direct `pam_umask.so` session declarations separately for system-auth, password-auth and postlogin. Unreadable stacks show a lookup failure. | A zero count means no direct declaration in that stack. Check includes, conditional branches, overrides and the effective login umask separately. No shell startup files run. |
 | U-15, U-17 | Missing local UID and GID references, startup file ownership and group or other write bits | External identities and authorized startup changes |
 | U-23, U-25, U-33 | SUID and SGID overlap with write access, world-writable executables and root-owned files, hidden directories and executable or writable entries | Package defaults and approved exceptions |
 | U-28 | Active zone targets, services, ports, rich accepts without explicit sources and runtime differences from permanent settings | Rule order, source ranges, alternate filters and approved exposure |
