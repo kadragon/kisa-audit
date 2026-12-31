@@ -49,21 +49,30 @@ function Read-SaverSetting($Name) {
 }
 
 function Test-ScreenSaver {
-    $active = Read-SaverSetting ScreenSaveActive
-    $secure = Read-SaverSetting ScreenSaverIsSecure
-    $time = Read-SaverSetting ScreenSaveTimeOut
+    $values = @{}
+    $failed = $false
+    foreach ($name in 'ScreenSaveActive', 'ScreenSaverIsSecure', 'ScreenSaveTimeOut') {
+        try { $values[$name] = Read-SaverSetting $name }
+        catch { $failed = $true }
+    }
+    $active = $values.ScreenSaveActive
+    $secure = $values.ScreenSaverIsSecure
+    $time = $values.ScreenSaveTimeOut
+    $prefix = if ($failed) { '조회 실패 · 일부 화면보호기 설정 미확인 · ' } else { '' }
     if ($active -eq '0' -or $secure -eq '0') {
-        return '취약', '화면보호기 또는 재시작 암호 보호 해제'
+        return '취약', "${prefix}화면보호기 또는 재시작 암호 보호 해제"
     }
     if ($time -cmatch '\A[0-9]{1,6}\z') {
         if ([int]$time -eq 0 -or [int]$time -gt 600) {
-            return '취약', '대기 시간 0초 또는 600초 초과'
+            return '취약', "${prefix}대기 시간 0초 또는 600초 초과"
         }
+        if ($failed) { throw 'Incomplete screen saver policy' }
         $saver = Read-SaverSetting SCRNSAVE.EXE
         if ($active -eq '1' -and $secure -eq '1' -and $saver -match '\.scr\z') {
             return '양호', "현재 사용자 화면보호기 지정, 대기 ${time}초, 암호 보호 설정"
         }
     }
+    if ($failed) { throw 'Incomplete screen saver policy' }
     '수동 확인', '화면보호기 지정·활성화, 대기 시간과 암호 보호 확인'
 }
 
@@ -170,9 +179,15 @@ function Get-PCResult($Number) {
         }
         18 {
             $path = 'SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
-            $offer = Read-Setting $machine $path fAllowUnsolicited
-            $request = Read-Setting $machine $path fAllowToGetHelp
-            if ($offer -eq 1 -or $request -eq 1) { return '취약', '원격 지원 제공 또는 요청 허용 정책 설정' }
+            $offer = $request = $null
+            $failed = $false
+            try { $offer = Read-Setting $machine $path fAllowUnsolicited } catch { $failed = $true }
+            try { $request = Read-Setting $machine $path fAllowToGetHelp } catch { $failed = $true }
+            if ($offer -eq 1 -or $request -eq 1) {
+                if ($failed) { return '취약', '조회 실패 · 원격 지원 한쪽 허용 확인, 나머지 정책 미확인' }
+                return '취약', '원격 지원 제공 또는 요청 허용 정책 설정'
+            }
+            if ($failed) { throw 'Incomplete remote assistance policy' }
             if ($offer -eq 0 -and $request -eq 0) { return '양호', '원격 지원 제공 및 요청 금지 정책 설정' }
             return '수동 확인', '원격 지원 제공 및 요청 금지 정책 확인'
         }
@@ -189,7 +204,7 @@ function Test-WindowsFirewall {
 
 function Get-PCReport {
     $build = Get-PCBuild
-    try { $accounts = Read-AccountPolicy } catch { $accounts = @() }
+    try { $accounts = @(Read-AccountPolicy) } catch { $accounts = @() }
     try {
         $defender = Get-CimInstance -Namespace root/Microsoft/Windows/Defender -ClassName MSFT_MpComputerStatus -Property AntivirusEnabled,RealTimeProtectionEnabled,AntivirusSignatureAge
     } catch { $defender = $null }
@@ -215,13 +230,23 @@ function Get-PCReport {
         '중 591 원격 지원을 금지하도록 정책이 설정'
     )
     $counts = [ordered]@{ '양호' = 0; '취약' = 0; '수동 확인' = 0 }
-    "# KISA 2026 PC v1.0 · Windows · $([DateTimeOffset]::Now.ToString('o'))"
+    "# KISA 2026 PC v1.1 · Windows · $([DateTimeOffset]::Now.ToString('o'))"
     '# 로컬 PC · 현재 사용자 설정 한정 · 타사 제품·관리 절차 별도 확인'
     "코드`t중요도`t쪽`t항목`t판정`t근거"
     for ($i = 1; $i -le $items.Count; $i++) {
         $level, $page, $title = $items[$i-1] -split ' ', 3
-        try { $status, $detail = Get-PCResult $i }
-        catch { $status, $detail = '수동 확인', '조회 제한 또는 형식 오류, 해당 정책 직접 확인' }
+        try {
+            if (($i -in 1,2 -and !$accounts.Count) -or ($i -in 13,14 -and $null -eq $defender)) {
+                throw 'Shared data unavailable'
+            }
+            $status, $detail = Get-PCResult $i
+            if ($status -eq '수동 확인') {
+                $reason = if ($i -in 4,5,6,17) { '승인 필요' } else { '범위 제한' }
+                $detail = "$reason · $detail"
+            }
+        } catch {
+            $status, $detail = '수동 확인', '조회 실패 · 조회 권한과 정책 형식 확인'
+        }
         if (!$counts.Contains($status) -or $detail -isnot [string] -or $detail -match "[`r`n`t]") {
             throw 'Invalid report row'
         }

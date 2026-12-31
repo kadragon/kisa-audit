@@ -19,6 +19,8 @@ $localUsers = @(@{PasswordExpires=$true})
 $profiles = @()
 $firewallStatus = 'Running'
 $denied = $false
+$sharedDenied = $false
+$deniedKey = ''
 
 function Get-CimInstance($ClassName, $Property, $Filter, $Namespace) {
     if ($ClassName -ne 'Win32_OperatingSystem') { $script:collected = $true }
@@ -41,12 +43,12 @@ function Get-CimInstance($ClassName, $Property, $Filter, $Namespace) {
             [pscustomobject]@{State='Running'; Name=$fake}
         }
         Win32_QuickFixEngineering { [pscustomobject]@{HotFixID=$fake} }
-        MSFT_MpComputerStatus { [pscustomobject]$defense }
+        MSFT_MpComputerStatus { if ($sharedDenied) { throw $fake }; [pscustomobject]$defense }
         default { throw "Unexpected class" }
     }
 }
 function Read-Setting($Hive, $Path, $Name, $Kind, [switch]$RequireKey) {
-    if ($denied) { throw $fake }
+    if ($denied -or $Name -eq $deniedKey) { throw $fake }
     if ($Name -eq 'AutoAdminLogon') {
         Assert-Equal $Path 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' 'Winlogon key'
         Assert-Equal $Kind 'String' 'AutoAdminLogon type'
@@ -57,6 +59,7 @@ function Read-Setting($Hive, $Path, $Name, $Kind, [switch]$RequireKey) {
 }
 function Read-AccountPolicy {
     $script:collected = $true
+    if ($sharedDenied) { throw $fake }
     $accounts
 }
 function Get-NetFirewallProfile($PolicyStore) {
@@ -130,6 +133,18 @@ for ($i = 1; $i -le 18; $i++) {
 Assert-Equal $report[-1] "# {'양호': 8, '수동 확인': 10}" 'totals'
 Assert-Equal (($report -join '') -match 'Private') $false 'sensitive output'
 
+Assert-Equal (($report[8] -split "`t")[5] -like '승인 필요 · *') $true 'PC-06 approval'
+Assert-Equal (($report[10] -split "`t")[5] -like '범위 제한 · *') $true 'PC-08 scope'
+$sharedDenied = $true
+$partial = @(Get-PCReport)
+foreach ($number in 1,2,13,14) {
+    $fields = $partial[$number + 2] -split "`t"
+    Assert-Equal $fields[4] '수동 확인' 'shared failure verdict'
+    Assert-Equal ($fields[5] -like '조회 실패 · *') $true 'shared failure reason'
+}
+Assert-Equal (($partial -join '') -match 'Private') $false 'shared failure privacy'
+$sharedDenied = $false
+
 $localUsers += @{PasswordExpires=$false; Name=$fake}
 Assert-Result 1 '수동 확인'
 $localUsers = @(@{PasswordExpires=$null})
@@ -184,10 +199,22 @@ Assert-Result 18 '취약'
 $policy.fAllowUnsolicited = $null
 Assert-Result 18 '수동 확인'
 
+foreach ($key in 'fAllowUnsolicited', 'fAllowToGetHelp', 'ScreenSaveActive', 'ScreenSaveTimeOut') {
+    $policy.fAllowUnsolicited = $policy.fAllowToGetHelp = 1
+    $policy.ScreenSaverIsSecure = '0'
+    $deniedKey = $key
+    $number = if ($key -like 'Screen*') { 16 } else { 18 }
+    $partial = @(Get-PCReport)
+    $fields = $partial[$number + 2] -split "`t"
+    Assert-Equal $fields[4] '취약' 'partial failure preserves violation'
+    Assert-Equal ($fields[5] -like '조회 실패 · *') $true 'partial failure reason'
+    Assert-Equal (($partial -join '') -match 'Private') $false 'partial failure privacy'
+}
+$deniedKey = ''
 $defense.RealTimeProtectionEnabled = $false
 $denied = $true
 $report = @(Get-PCReport)
 Assert-Equal $report[-1] "# {'수동 확인': 18}" 'missing evidence and access denied'
-Assert-Equal (($report[7] -split "`t")[5] -like '조회 제한*') $true 'PC-05 service query denied'
+Assert-Equal (($report[7] -split "`t")[5] -like '조회 실패 · *') $true 'PC-05 service query denied'
 Assert-Equal (($report -join '') -match 'Private') $false 'exception privacy'
 'Windows PC fixtures passed'

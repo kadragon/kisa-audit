@@ -157,6 +157,28 @@ class Controls(unittest.TestCase):
         for log, mode in ((wtmp, 0o644), (lastlog, 0o644), (btmp, 0o640)):
             self.assertEqual(changed[str(log)], (b"PRIVATE", mode))
 
+    def test_permissions_reaudit(self):
+        spec = importlib.util.spec_from_file_location("audit", src.parents[1] / "kisa_rocky.py")
+        audit = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(audit)
+        config = self.put("etc/rsyslog.conf", mode=0o644)
+        self.put("usr/bin/crontab", mode=0o750)
+        self.put("etc/crontab", "* * * * * root true", 0o640)
+
+        def diagnose(expected):
+            snapshot = self.snapshot()
+            audit.results.clear()
+            audit.access(21, [config], 0o640, (os.getuid(),))
+            self.assertEqual(audit.results[21][0], expected)
+            self.assertEqual(snapshot, self.snapshot())
+
+        diagnose(audit.BAD)
+        self.build("permissions").apply(False)
+        diagnose(audit.OK)
+        token, = h.path(h.STORE).iterdir()
+        h.restore(token.name)
+        diagnose(audit.BAD)
+
     def test_permissions(self):
         rsyslog = self.put("etc/rsyslog.conf")
         command = self.put("usr/bin/crontab", "PRIVATE", 0o4755)
