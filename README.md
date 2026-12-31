@@ -6,7 +6,7 @@
 
 | 분야와 환경 | 진단 | 조치 | 검증 범위 |
 | --- | --- | --- | --- |
-| 유닉스 · Rocky Linux 10 | [kisa_rocky.py](unix/rocky/kisa_rocky.py) | [운영 절차](unix/rocky/README.md) | 진단 v1.1은 Rocky 10.3에서 확인했다. v1.2 이후 변경과 조치는 Python 3.12 모의 환경에서 검사했다. |
+| 유닉스 · Rocky Linux 10 | [kisa_rocky.py](unix/rocky/kisa_rocky.py) | [운영 절차](unix/rocky/README.md) | Rocky 10.3 격리 VM에서 진단 v1.4.0의 67개 항목을 확인했다. [조치별 검증 결과](docs/verification.md) |
 | PC · macOS | [kisa_macos.py](pc/macos/kisa_macos.py) | 없음 | [자체 기준 8개와 사용법](pc/macos/README.md) |
 | PC · Windows 10/11 | [kisa_windows.ps1](pc/windows/kisa_windows.ps1) | 없음 | [KISA PC 18개와 사용법](pc/windows/README.md) · Windows 11 실기 및 10/11 모의 검사 |
 
@@ -14,8 +14,7 @@
 
 ### Rocky Linux 검토 자료
 
-- [격리 검사 결과와 배포 전 검증할 조치 6종](docs/verification.md)
-
+- [Rocky 10.3 격리 검증과 배포 전 확인 사항](docs/verification.md)
 - [항목별 근거와 수동 검증](docs/KISA-2026.md)
 - [중단 원인과 복구 절차](docs/troubleshooting.md)
 
