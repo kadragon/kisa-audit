@@ -18,7 +18,7 @@ import stat
 import subprocess
 import sys
 
-VERSION = "1.3.5"
+VERSION = "1.4.0"
 LEVELS = "상상상상상상하중하중하하중상상상상상상상상상상상상상상상하중중중하상상상상상상상상상상상상상상중상상중중하중중하중중상중상하중상중중중"
 PAGES = list(map(int, "12 15 21 25 27 29 31 32 33 34 35 36 37 39 40 41 42 44 45 46 48 49 50 51 52 53 54 56 61 62 65 66 67 68 70 77 80 83 86 89 93 96 99 102 105 111 113 116 118 121 122 124 127 131 134 135 139 141 143 145 148 150 159 160 164 166 171".split()))
 TITLES = """root 원격 로그인|암호 정책|실패 잠금|암호 분리 저장|UID 0|su 그룹 제한|계정 필요성|관리 그룹|그룹 필요성|UID 중복|로그인 셸|유휴 종료|암호 저장 방식
@@ -45,9 +45,16 @@ def active(path):
             if s.partition("#")[0].strip()]
 
 
-def put(i, state, evidence):
+def put(i, state, evidence, *, failed=False):
     if i in results:
         raise ValueError(i)
+    if failed:
+        if state != BAD:
+            state = ASK
+        evidence = "조회 실패 · " + evidence
+    elif state == ASK:
+        reason = "승인 필요" if i in (7, 8, 9, 11, 28, 39, 42) else "범위 제한"
+        evidence = f"{reason} · {evidence}"
     results[i] = state, " ".join(str(evidence).split())
 
 
@@ -55,25 +62,32 @@ def test(i, condition, evidence):
     put(i, OK if condition else BAD, evidence)
 
 
-def manual(i, evidence):
-    put(i, ASK, evidence)
+def manual(i, evidence, *, failed=False):
+    put(i, ASK, evidence, failed=failed)
 
 
 def access(i, files, limit, owners=(0,), absent=NA):
-    found, error = [], False
+    found, error, failed, other = [], False, False, False
     for f in files:
         try:
             st = Path(f).lstat()
         except FileNotFoundError:
             continue
+        except OSError:
+            failed = True
+            continue
         mode = stat.S_IMODE(st.st_mode)
         if not stat.S_ISREG(st.st_mode):
-            manual(i, "링크 또는 비정규 파일 확인")
-            return
+            other = True
+            continue
         found.append(f"{f} uid={st.st_uid} {mode:04o}")
         error |= st.st_uid not in owners or bool(mode & ~limit)
+    if other:
+        found.append("링크 또는 비정규 파일 확인")
+    if failed:
+        found.append("일부 파일 속성 미확인")
     if found:
-        test(i, not error, ", ".join(found))
+        put(i, BAD if error else ASK if other else OK, ", ".join(found), failed=failed)
     else:
         put(i, absent, "기준 파일 없음")
 
@@ -81,10 +95,10 @@ def access(i, files, limit, owners=(0,), absent=NA):
 def attempt(key, fn, *args):
     try:
         fn(*args)
-    except (OSError, subprocess.SubprocessError, KeyError, IndexError, ValueError, StopIteration) as e:
+    except (OSError, subprocess.SubprocessError, KeyError, IndexError, ValueError, StopIteration):
         for n in ([key] if isinstance(key, int) else key):
             if n not in results:
-                manual(n, f"조회 제한 {type(e).__name__} · 관리자 실행 또는 구성 확인")
+                manual(n, "관리자 권한 또는 구성 확인", failed=True)
 
 
 def settings(path):
@@ -118,7 +132,7 @@ def accounts():
     shells = settings("/etc/shells")
     unlisted = sum(u.pw_shell not in shells for u in interactive) if shells is not None else "미확인"
     manual(11, f"로그인 후보 {len(interactive)}개, UID 1~999 중 {sum(0 < u.pw_uid < 1000 for u in interactive)}개, "
-           f"빈 셸 {sum(not u.pw_shell for u in interactive)}개, 등록 목록 외 {unlisted}개 · 서비스 용도 확인")
+           f"빈 셸 {sum(not u.pw_shell for u in interactive)}개, 등록 목록 외 {unlisted}개 · 서비스 용도 확인", failed=shells is None)
     su = [s.split() for s in active("/etc/pam.d/su") if s.startswith("auth")]
     wheel = [i for i,r in enumerate(su) if r[1:3] in (["required","pam_wheel.so"],["requisite","pam_wheel.so"])
              and set(r[3:]) <= {"group=wheel","debug","use_uid"} and "group=wheel" in r]
@@ -146,6 +160,7 @@ def policy_values(lines, keys):
 def password_policy():
     evidence = []
     defaults = settings("/etc/login.defs")
+    failed = defaults is None
     for key in ("PASS_MIN_DAYS", "PASS_MAX_DAYS"):
         rows = [s.split() for s in defaults or [] if s.split()[0] == key]
         valid = len(rows) == 1 and len(rows[0]) == 2 and re.fullmatch("[0-9]{1,6}", rows[0][1])
@@ -164,9 +179,11 @@ def password_policy():
         lines = [settings(p) for p in [*paths, path]]
         config[module] = policy_values((s for group in lines for s in group or []), modules[module])
         if None in lines:
+            failed = True
             evidence.append(f"{name} 설정 일부 미확인")
     for name in ("system-auth", "password-auth"):
         stack = settings("/etc/pam.d/" + name)
+        failed |= stack is None
         found = []
         for line in stack or []:
             row = re.fullmatch(r"-?password\s+(\[[^]]+\]|\S+)\s+(\S+)(.*)", line)
@@ -182,7 +199,7 @@ def password_policy():
             opts = ",".join(f"{k}={v}" for k,v in values.items())
             found.append(f"{module[4:-3]}({control},{'별도 설정,' if custom else ''}{opts or '명시값 없음'})")
         evidence.append(name + " " + (" ".join(found) or ("조회 제한" if stack is None else "표준 모듈 미검출")))
-    return " · ".join(evidence)
+    return " · ".join(evidence), failed
 
 
 def shadow_fields():
@@ -201,7 +218,7 @@ def passwords():
     try:
         fields = shadow_fields()
     except (OSError, ValueError):
-        manual(2, "shadow 사용일 조회 제한 · " + password_policy())
+        manual(2, "shadow 사용일 조회 제한 · " + password_policy()[0], failed=True)
         raise
     test(4, all(u.pw_passwd == "x" and u.pw_name in fields for u in users) and
          all(v[0] != "empty" for v in fields.values()), "로컬 passwd 참조 및 shadow 빈 값 검사")
@@ -219,10 +236,11 @@ def passwords():
     def span(values):
         known = [v for v in values if v is not None]
         return f"{min(known)}~{max(known)}" if known else "?"
+    policy, failed = password_policy()
     put(2, BAD if low or high or reversed_age else ASK,
         f"잠금 제외 로그인 후보 {len(live)}개, shadow 누락 {missing}개, "
         f"설정 최소일 {span(lo for lo,_ in ages)}, 최대일 {span(hi for _,hi in ages)}, 최소 1일 이탈 {low}개, "
-        f"최대 90일 이탈 {high}개, 최소>최대 {reversed_age}개 · {password_policy()} · 조합·재사용 적용 경로 확인")
+        f"최대 90일 이탈 {high}개, 최소>최대 {reversed_age}개 · {policy} · 조합·재사용 적용 경로 확인", failed=failed)
 
 
 def lockout():
@@ -259,14 +277,19 @@ def lockout():
 
 def homes():
     missing = wrong = unsafe = 0
+    home_failed = file_failed = False
     for u in interactive:
         home = Path(u.pw_dir)
-        if not home.is_absolute() or home.is_symlink():
-            raise ValueError("home")
         try:
+            if not home.is_absolute() or home.is_symlink():
+                home_failed = True
+                continue
             st = home.stat()
         except FileNotFoundError:
             missing += 1
+            continue
+        except OSError:
+            home_failed = True
             continue
         wrong += st.st_uid != u.pw_uid or bool(st.st_mode & 2)
         missing += not stat.S_ISDIR(st.st_mode)
@@ -276,9 +299,13 @@ def homes():
                 unsafe += a.st_uid not in (0,u.pw_uid) or bool(a.st_mode & 0o022)
             except FileNotFoundError:
                 pass
-    put(24, ASK if unsafe or missing else OK, f"로그인 셸 기준 초기화 파일 검토 대상 {unsafe}개")
-    put(31, BAD if wrong else ASK if missing else OK, f"로그인 셸 기준 소유권·기타 쓰기 이상 {wrong}개")
-    test(32, missing==0, f"로그인 셸 기준 홈 누락 {missing}개")
+            except OSError:
+                file_failed = True
+    put(24, ASK if unsafe or missing else OK, f"로그인 셸 기준 초기화 파일 검토 대상 {unsafe}개",
+        failed=home_failed or file_failed)
+    put(31, BAD if wrong else ASK if missing else OK, f"로그인 셸 기준 소유권·기타 쓰기 이상 {wrong}개",
+        failed=home_failed)
+    put(32, BAD if missing else OK, f"로그인 셸 기준 홈 누락 {missing}개", failed=home_failed)
 
 
 def locks_tmout(line):
@@ -349,27 +376,29 @@ def defaults():
     times = [int(v) for line in lines for v in re.findall(r"""\bTMOUT=['"]?([0-9]{1,6})['"]?(?=[;\s]|$)""", line)]
     locked = sum(locks_tmout(line) for line in lines)
     manual(12, f"{scope}, TMOUT 1~600초 {sum(1<=v<=600 for v in times)}건, 범위 밖 "
-           f"{sum(not 1<=v<=600 for v in times)}건, readonly {locked}건 · 로그인 적용 확인")
+           f"{sum(not 1<=v<=600 for v in times)}건, readonly {locked}건 · 로그인 적용 확인", failed=None in sources)
     paths = [entry for line in lines for entry in path_assignments(line)]
     manual(14, f"{scope}, PATH 대입 {len(paths)}건, 현재·빈 경로 포함 "
            f"{sum(current for current, _ in paths)}건, "
-           f"변수 참조 {sum(variable for _, variable in paths)}건 · root 로그인 순서 확인")
+           f"변수 참조 {sum(variable for _, variable in paths)}건 · root 로그인 순서 확인", failed=None in sources)
     login = settings("/etc/login.defs")
     masks = [v for line in login or [] for v in re.findall(r"^UMASK\s+([0-7]{1,4})$", line)]
     shell = [int(v,8) for line in lines for v in re.findall(r"\bumask\s+([0-7]{1,4})(?=[;\s]|$)", line)]
     session_umask = re.compile(r"^-?session\s+(?:required|requisite|sufficient|optional|\[[^]]+\])"
                                r"\s+(?:/\S*/)?pam_umask\.so(?:\s|$)")
     pam = []
+    failed = None in sources or login is None
     for name in ("system-auth", "password-auth", "postlogin"):
         stack = settings("/etc/pam.d/" + name)
         if stack is None:
+            failed = True
             pam.append(f"{name} 조회 실패")
         else:
             count = sum(bool(session_umask.match(line)) for line in stack)
             pam.append(f"{name} {count}건")
     manual(30, f"{scope}, login.defs UMASK={masks[0] if len(masks)==1 else '?'}, 셸 명시 {len(shell)}건 중 "
            f"0022 비트 누락 {sum(v & 0o022 != 0o022 for v in shell)}건, pam_umask 세션 직접 선언 "
-           f"({', '.join(pam)}) · 로그인 시 실제 적용 미확인")
+           f"({', '.join(pam)}) · 로그인 시 실제 적용 미확인", failed=failed)
 
 
 def files():
@@ -444,7 +473,7 @@ def files():
                 detail = (f"일반 파일 {counts['logs']}개, 비root 소유 {counts['owner']}개, 0644 외 비트 {counts['mode']}개, "
                           f"마운트 제외 {mounts}개, 디렉터리 링크 제외 {linked_dirs}개, "
                           f"이탈 분포 {dict(logs)} · 배포판 예외 대조")
-            put(i,state,f"{base} {detail} 후보 {number}개, 조회 오류 {denied}건")
+            put(i,state,f"{base} {detail} 후보 {number}개, 조회 오류 {denied}건", failed=bool(denied))
     detail = {
         15: f"대상 {counts['entries']}, 로컬 UID 미등록 {counts['uid']}, GID 미등록 {counts['gid']}",
         17: f"시작 파일 {counts['startup']}, 비root 소유 {counts['startup_owner']}, 그룹·기타 쓰기 {counts['startup_write']}",
@@ -453,19 +482,59 @@ def files():
         33: f"숨김 디렉터리 {counts['hidden_dirs']}, 실행 파일 {counts['hidden_exec']}, 전체 쓰기 {counts['hidden_write']}",
     }
     for i, evidence in detail.items():
-        manual(i, f"한정 경로 검토 후보 {counts[i]}개, {evidence}, 조회 오류 {counts['errors']}건 · 예외와 미포함 경로 확인")
+        manual(i, f"한정 경로 검토 후보 {counts[i]}개, {evidence}, 조회 오류 {counts['errors']}건 · 예외와 미포함 경로 확인", failed=bool(counts['errors']))
+
+
+def ftp_shell():
+    shells = [u.pw_shell for u in users if u.pw_name == "ftp"]
+    blocked = {"/bin/false", "/usr/bin/false", "/sbin/nologin", "/usr/sbin/nologin"}
+    if not shells:
+        state = NA
+    elif any(re.fullmatch(r"/(?:usr/)?bin/(?:sh|bash|dash|zsh|ksh|csh|tcsh|fish)", s) for s in shells):
+        state = BAD
+    elif len(shells) == 1 and shells[0] in blocked:
+        state = OK
+    else:
+        state = ASK
+    put(55, state, f"FTP 전용 계정 {len(shells)}개, 표준 차단 셸 {sum(s in blocked for s in shells)}개")
 
 
 def services():
-    units = {line.split()[0].split(".")[0].split("@")[0] for line in
-             cmd("systemctl","list-units","--type=service","--type=socket","--state=active,activating","--no-legend","--plain","--no-pager").splitlines() if line.strip()}
-    procs = set(cmd("ps","-eo","comm=").split())
-    if not units or not procs:
-        raise ValueError("incomplete")
+    # Keep the unit type and the full stem. A process name alone may be a client.
+    units, confirmed, failed = set(), set(), []
+    try:
+        rows = cmd("systemctl", "list-units", "--type=service", "--type=socket",
+                   "--state=active,activating", "--no-legend", "--plain", "--no-pager", "--full")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        rows = ""
+    incomplete = not rows.strip()
+    for line in rows.splitlines():
+        fields = line.split()
+        if len(fields) < 4 or not fields[0].endswith((".service", ".socket")):
+            incomplete = True
+            continue
+        name, load, state, substate = fields[:4]
+        stem, kind = name.rsplit(".", 1)
+        stem = stem.partition("@")[0]
+        key = "login.socket" if (stem, kind) == ("login", "socket") else stem
+        units.add(key)
+        if load != "loaded" or state not in ("active", "activating"):
+            incomplete = True
+            continue
+        if state != "active":
+            continue
+        if substate == "running" or (kind == "socket" and substate == "listening"):
+            confirmed.add(key)
+    if incomplete:
+        failed.append("유닛")
+    try:
+        procs = set(cmd("ps", "-eo", "comm=").splitlines())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        procs = set()
+    if not procs:
+        failed.append("프로세스")
     names = units | procs
-    legacy = bool(names & {"inetd","xinetd"})
-    def running(pattern):
-        return legacy or bool(names.intersection(pattern.split()))
+    legacy = bool(names & {"inetd", "xinetd"})
     for pattern, controls, dependent in [
         ("finger fingerd in.fingerd",[34],[]),
         ("rlogin rlogind rsh rshd rexec rexecd shell login.socket in.rlogind in.rshd in.rexecd",[36],[27]),
@@ -474,7 +543,7 @@ def services():
         ("autofs automount automountd",[41],[]),
         ("rpcbind portmap rpc.statd rpc.rquotad rpc.mountd",[42],[]),
         ("ypserv ypbind yppasswdd rpc.yppasswdd",[43],[]),
-        ("tftp tftpd in.tftpd talk talkd ntalk ntalkd",[44],[]),
+        ("tftp tftpd in.tftpd talk talkd ntalk ntalkd in.talkd in.ntalkd",[44],[]),
         ("postfix master sendmail exim exim4 opensmtpd smtpd",[],[45,46,47,48]),
         ("named named-chroot unbound dnsmasq pdns coredns",[],[49,50,51]),
         ("telnet telnetd in.telnetd",[52],[]),
@@ -482,15 +551,32 @@ def services():
         ("snmpd snmptrapd",[58],[59,60,61]),
         ("smb smbd samba nfs-server nfsd vsftpd proftpd pure-ftpd ftpd",[],[35]),
     ]:
-        enabled = running(pattern)
-        for n in controls+dependent:
-            put(n, ASK if enabled else OK if n in controls or n==27 else NA,
-                "관련 서비스 또는 inetd 확인 필요" if enabled else "표준 호스트 유닛·프로세스 미검출")
-    ftp = [u for u in users if u.pw_name=="ftp"]
-    put(55, NA if not ftp else BAD if ftp[0] in interactive else OK, f"ftp 계정 {len(ftp)}개")
-    log_policy(units)
-    synced = cmd("timedatectl","show","-p","NTPSynchronized","--value")
-    put(65, OK if synced=="yes" and "chronyd" in units else ASK, f"chronyd={'chronyd' in units}, NTP={synced}")
+        related = set(pattern.split())
+        observed = legacy or bool(names & related)
+        direct = bool(confirmed & (related - {"snmptrapd"}))
+        for n in controls + dependent:
+            if n in (34, 44, 52, 58) and direct:
+                state, detail = BAD, "전용 서비스 실행 또는 소켓 수신 확인"
+            elif observed:
+                state, detail = ASK, "관련 유닛·프로세스 또는 공용 데몬 확인 필요"
+            elif failed:
+                state, detail = ASK, "서비스 미사용 여부 미확인"
+            else:
+                state = OK if n in controls or n == 27 else NA
+                detail = "표준 호스트 유닛·프로세스 미검출"
+            if failed:
+                detail += " · " + "·".join(failed) + " 목록 미확인"
+            put(n, state, detail, failed=bool(failed))
+    if incomplete:
+        for n in (65, 66):
+            manual(n, "유닛 목록 미확인", failed=True)
+        return
+    attempt(66, log_policy, units)
+    synced = cmd("timedatectl", "show", "-p", "NTPSynchronized", "--value")
+    if synced not in ("yes", "no"):
+        raise ValueError("NTP")
+    put(65, OK if synced == "yes" and "chronyd" in confirmed else ASK,
+        f"chronyd={'chronyd' in confirmed}, NTP={synced}")
 
 
 def journal_policy(base):
@@ -575,11 +661,13 @@ def log_policy(units):
         if "{" in line or line.startswith("include"):
             break
         defaults.append(line)
-    blocks = log_blocks(settings("/etc/logrotate.d/rsyslog"))
+    rules = settings("/etc/logrotate.d/rsyslog")
+    blocks = log_blocks(rules)
     manual(66, f"rsyslog={'rsyslog' in units}, auditd={'auditd' in units}, journald={'systemd-journald' in units}, "
            f"기본 파일 선택자 {selectors}건, Storage={storage}, 보존·용량 지시 {limits}건, 드롭인 {drops}개, "
            f"전역 순환={rotation_policy(defaults)}, rsyslog 블록 {blocks}, "
-           f"기본 파일 미확인 {[syslog,journal,rotate].count(None)}개 · 포함 순서·실제 수집·보존 대조")
+           f"기본 파일 미확인 {[syslog,journal,rotate].count(None)}개 · 포함 순서·실제 수집·보존 대조",
+           failed=None in (syslog, journal, rotate, rules) or limits == "?")
 
 
 def banner_text(path):
@@ -606,6 +694,7 @@ def banner_text(path):
 
 
 def banner_policy(path):
+    failed = False
     state, detail = ASK, "설정 미확인"
     if path == "none":
         detail = "미설정"
@@ -614,7 +703,10 @@ def banner_policy(path):
             text = banner_text(path)
         except FileNotFoundError:
             detail = "파일 없음"
-        except (OSError, ValueError):
+        except OSError:
+            failed = True
+            detail = "내용 조회 제한"
+        except ValueError:
             detail = "내용 조회 제한"
         else:
             warning = re.search(r"\b(?:warning|unauthori[sz]ed|authori[sz]ed (?:users|access) only|prohibited|monitored)\b"
@@ -625,13 +717,15 @@ def banner_policy(path):
             if cmd("systemctl","is-active","sshd") == "active":
                 state = BAD
         except (OSError, subprocess.SubprocessError):
+            failed = True
             detail += " · 서비스 상태 미확인"
     motd = Path("/etc/motd")
     try:
         present = motd.is_file() and motd.stat().st_size > 0
     except OSError:
+        failed = True
         present = "미확인"
-    put(62, state, f"SSH 기본 Banner {detail}, MOTD 비어 있지 않음={present} · 인증 전 문안·예외 확인")
+    put(62, state, f"SSH 기본 Banner {detail}, MOTD 비어 있지 않음={present} · 인증 전 문안·예외 확인", failed=failed)
 
 
 def ssh_policy():
@@ -671,12 +765,15 @@ def ssh_policy():
 
 def cron():
     # Periodic scripts must remain executable. Test their ownership and write bits separately.
-    bad = scripts = configs = unknown = commands = 0
+    bad = scripts = configs = unknown = commands = errors = 0
     def inspect(p, role):
-        nonlocal bad, scripts, configs, unknown, commands
+        nonlocal bad, scripts, configs, unknown, commands, errors
         try:
             st = p.lstat()
         except FileNotFoundError:
+            return
+        except OSError:
+            errors += 1
             return
         if not stat.S_ISREG(st.st_mode):
             unknown += 1
@@ -697,11 +794,14 @@ def cron():
         inspect(Path("/etc")/name,"config")
     for d in ("cron.d","cron.hourly","cron.daily","cron.weekly","cron.monthly"):
         directory = Path("/etc")/d
-        if directory.is_dir() and not directory.is_symlink():
-            for p in directory.iterdir():
-                inspect(p,"config" if d=="cron.d" else "script")
-        elif directory.is_symlink():
-            unknown += 1
+        try:
+            if directory.is_dir() and not directory.is_symlink():
+                for p in directory.iterdir():
+                    inspect(p,"config" if d=="cron.d" else "script")
+            elif directory.is_symlink():
+                unknown += 1
+        except OSError:
+            errors += 1
     for path in ("/var/spool/cron","/var/spool/at"):
         try:
             for p in Path(path).iterdir():
@@ -709,10 +809,11 @@ def cron():
                     unknown += 1
         except FileNotFoundError:
             pass
-        except PermissionError:
-            unknown += 1
+        except OSError:
+            errors += 1
     state = BAD if bad else ASK if unknown or not commands else OK
-    put(37,state,f"명령 {commands}개, 설정 {configs}개, 실행 스크립트 {scripts}개 · 권한 이탈 {bad}개, 별도 확인 {unknown}건")
+    put(37,state,f"명령 {commands}개, 설정 {configs}개, 실행 스크립트 {scripts}개 · 권한 이탈 {bad}개, 별도 확인 {unknown}건, "
+        f"조회 오류 {errors}건", failed=bool(errors))
 
 
 def firewall():
@@ -745,13 +846,14 @@ def firewall():
     manual(28, f"활성 영역 {len(zones)}개, ACCEPT 대상 {counts['open']}, 서비스 {counts['services']}, "
            f"포트 {counts['ports']}, rich 규칙 {counts['rich-rules']}개 중 허용 {counts['accept']}, "
            f"출발지 미명시 허용 {counts['no_source']}, 영구 설정 차이 {counts['diff']}건, "
-           f"조회 제한 {counts['errors']}건 · 허용 범위와 승인 목록 대조")
+           f"조회 제한 {counts['errors']}건 · 허용 범위와 승인 목록 대조", failed=bool(counts["errors"]))
 
 
 def patch():
     p = subprocess.run(["dnf","-C","-q","check-update","--security"],env=env,cwd="/",
                        stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=45, text=True, errors="replace")
     detail = {0:"캐시상 대기 없음",100:"캐시상 대기 있음"}.get(p.returncode,"캐시 조회 실패")
+    failed = p.returncode not in (0, 100)
     if p.returncode == 100:
         packages = set()
         for line in p.stdout.splitlines():
@@ -771,8 +873,9 @@ def patch():
         detail += (f", 캐시 보안 공지 식별 행 {sum(levels.values())}개 중 "
                    f"Critical {levels['critical']}, Important {levels['important']}")
     except (OSError, subprocess.SubprocessError, ValueError):
+        failed = True
         detail += ", 공지 조회 제한"
-    manual(64, detail + " · 캐시 최신성·보안 공지와 정기 패치 이력 대조")
+    manual(64, detail + " · 캐시 최신성·보안 공지와 정기 패치 이력 대조", failed=failed)
 
 
 def main():
@@ -799,7 +902,8 @@ def main():
                           (22,"services",0o644),(29,"hosts.lpd",0o600)]:
         owner = tuple(g.pw_uid for g in users if g.pw_name in ("root","bin","sys")) if n in (21,22) else (0,)
         attempt(n,access,n,["/etc/"+x for x in paths.split()],mode,owner,NA if n==20 else OK if n==29 else ASK)
-    attempt([27,*range(34,37),*range(38,62),65,66],services)
+    attempt(55,ftp_shell)
+    attempt([27,*range(34,37),*range(38,55),*range(56,62),65,66],services)
     attempt([1,62],ssh_policy)
     attempt(28,firewall)
     attempt(37,cron)

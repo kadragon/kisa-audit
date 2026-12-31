@@ -36,6 +36,104 @@ class RockyTests(unittest.TestCase):
         self.enterContext(patch.multiple(audit, create=True, users=users, interactive=users[:2],
                                          groups=groups, gids={10,42}))
 
+    def collect_services(self, units="base.service loaded active running", processes="systemd"):
+        audit.results.clear()
+        with patch.object(audit, "cmd", side_effect=[units, processes, "yes"]), \
+                patch.object(audit, "log_policy"), patch.object(audit, "users", [], create=True):
+            audit.services()
+
+    def test_remote_login_units(self):
+        for unit, expected in [
+            ("login.socket", audit.ASK), ("in.rlogind.service", audit.ASK),
+            ("in.rshd@PRIVATE.service", audit.ASK), ("login.service", audit.OK),
+            ("unrelated.login.socket", audit.OK), ("rsh.other.service", audit.OK),
+        ]:
+            with self.subTest(unit=unit):
+                self.collect_services(unit + " loaded active " + ("listening" if unit.endswith(".socket") else "running"), "login")
+                for number in (27, 36):
+                    self.assertEqual(audit.results[number][0], expected)
+                    self.assertNotIn("PRIVATE", audit.results[number][1])
+
+    def test_service_evidence(self):
+        for code, unit, hint in [(34, "finger.socket", "finger"), (44, "tftp.socket", "talk"),
+                                 (52, "telnet@PRIVATE.service", "telnet"), (58, "snmpd.service", "snmptrapd")]:
+            base = "base.service loaded active running"
+            active = unit + " loaded active " + ("listening" if unit.endswith(".socket") else "running")
+            for units, processes, verdict, reason in [
+                    (active, "systemd", audit.BAD, "전용"),
+                    (unit + " loaded activating start", "systemd", audit.ASK, "범위 제한"),
+                    (base, hint, audit.ASK, "범위 제한"),
+                    (base, "xinetd", audit.ASK, "범위 제한"),
+                    (base, "systemd", audit.OK, "표준"),
+                    ("PRIVATE", "systemd", audit.ASK, "조회 실패"),
+                    (PermissionError("PRIVATE"), hint, audit.ASK, "조회 실패"),
+                    (base, "", audit.ASK, "조회 실패"),
+                    (active, PermissionError("PRIVATE"), audit.BAD, "조회 실패"),
+                    (active + "\nPRIVATE", "systemd", audit.BAD, "조회 실패")]:
+                with self.subTest(code=code, units=units, processes=processes):
+                    self.collect_services(units, processes)
+                    state, evidence = audit.results[code]
+                    self.assertEqual(state, verdict)
+                    self.assertTrue(evidence.startswith(reason), evidence)
+                    self.assertNotIn("PRIVATE", str(audit.results))
+                    if code == 58:
+                        for n in (59, 60, 61):
+                            self.assertEqual(audit.results[n][0], audit.NA if verdict == audit.OK else audit.ASK)
+        self.collect_services("snmptrapd.service loaded active running")
+        self.check_manual(58, "범위 제한")
+        self.collect_services("nfs-server.service loaded active running\nrpc.mountd.service loaded active running")
+        for n in (39, 42):
+            self.check_manual(n, "승인 필요")
+
+    def test_partial_access_and_failure_detail(self):
+        with patch.object(Path, "lstat", side_effect=[PermissionError("PRIVATE"),
+                          SimpleNamespace(st_mode=stat.S_IFREG | 0o666, st_uid=0)]):
+            audit.access(21, ["a", "b"], 0o640)
+        self.assertEqual(audit.results[21][0], audit.BAD)
+        self.assertTrue(audit.results[21][1].startswith("조회 실패"))
+        self.assertIn("0666", audit.results[21][1])
+        audit.attempt(7, lambda: int("PRIVATE"))
+        self.check_manual(7, "조회 실패")
+        self.assertNotIn("PRIVATE", str(audit.results))
+
+    def test_partial_home_and_cron_results(self):
+        users = [SimpleNamespace(pw_dir="/one", pw_uid=1), SimpleNamespace(pw_dir="/two", pw_uid=2)]
+        directory = SimpleNamespace(st_uid=0, st_mode=stat.S_IFDIR | 0o750)
+        with patch.object(audit, "interactive", users, create=True), patch.object(Path, "is_symlink", return_value=False), \
+                patch.object(Path, "stat", side_effect=[directory, PermissionError]), \
+                patch.object(Path, "lstat", side_effect=FileNotFoundError):
+            audit.homes()
+        command = SimpleNamespace(st_uid=0, st_mode=stat.S_IFREG | 0o755)
+        with patch.object(Path, "lstat", return_value=command), patch.object(Path, "is_dir", return_value=False), \
+                patch.object(Path, "is_symlink", return_value=False), patch.object(Path, "iterdir", side_effect=PermissionError):
+            audit.cron()
+        for n in (31, 37):
+            self.assertEqual(audit.results[n][0], audit.BAD)
+            self.assertTrue(audit.results[n][1].startswith("조회 실패"))
+        self.check_manual(32, "조회 실패")
+
+    def test_faillock_unspecified_and_override(self):
+        for config, option in [([], ""), (["deny=11"], " deny=5"), (["deny=5"], " conf=/PRIVATE")]:
+            audit.results.clear()
+            stack = ["auth required pam_faillock.so preauth" + option]
+            with patch.object(audit, "active", side_effect=[config, stack, stack]):
+                audit.lockout()
+            self.check_manual(3, "범위 제한")
+
+    def test_ftp_shell(self):
+        for shells, expected in [
+            ([], audit.NA), (["/bin/false"], audit.OK), (["/usr/sbin/nologin"], audit.OK),
+            (["/sbin/nologin"], audit.OK), (["/bin/bash"], audit.BAD), (["/usr/bin/sh"], audit.BAD),
+            (["/bin/sync"], audit.ASK), (["/sbin/halt"], audit.ASK), (["/sbin/shutdown"], audit.ASK),
+            (["/PRIVATE/false"], audit.ASK), ([""], audit.ASK), (["/bin/false", "/bin/sh"], audit.BAD),
+        ]:
+            users = [SimpleNamespace(pw_name="ftp", pw_shell=s) for s in shells]
+            with self.subTest(shells=shells), patch.object(audit, "users", users, create=True):
+                audit.results.clear()
+                audit.ftp_shell()
+                self.assertEqual(audit.results[55][0], expected)
+                self.assertNotIn("PRIVATE", audit.results[55][1])
+
     def test_local_purpose(self):
         self.local_users()
         with patch.object(audit, "active", side_effect=lambda p: ["/bin/bash"] if p=="/etc/shells" else []), \
@@ -206,7 +304,7 @@ class RockyTests(unittest.TestCase):
                 return ["password [success=1 default=ignore] pam_unix.so remember=5"]
             return []
         with patch.object(audit,"settings",side_effect=config), patch.object(Path,"glob",return_value=[]):
-            self.assertIn("unix(복합 제어,remember=5)", audit.password_policy())
+            self.assertIn("unix(복합 제어,remember=5)", audit.password_policy()[0])
 
     def scan(self, logs, error=False, mount=False):
         data = {"/var/log": logs,
@@ -371,7 +469,7 @@ class RockyTests(unittest.TestCase):
         data = {"/etc/passwd":"PRIVATE:x:101:10::/PRIVATE:/bin/bash", "/etc/group":"PRIVATE:x:10:"}
         def fill(keys,fn,*args):
             for key in [keys] if isinstance(keys,int) else keys:
-                audit.put(key, states[key - 1], f"offline\tevidence\n{key}")
+                audit.put(key, states[key - 1], f"offline\tevidence\n{key}", failed=key in (2, 20))
         out = io.StringIO()
         self.enterContext(patch.multiple(audit, create=True, users=[], groups=[], interactive=[],
                                          uids=set(), gids=set(), local_groups=set()))
@@ -381,12 +479,17 @@ class RockyTests(unittest.TestCase):
             audit.main()
         lines = out.getvalue().splitlines()
         self.assertNotIn("PRIVATE",out.getvalue())
-        self.assertIn("v1.3.5",lines[0])
+        self.assertIn("v1.4.0",lines[0])
         self.assertEqual(len(lines),71)
         for i, line in enumerate(lines[3:-1]):
+            prefix = ""
+            if i + 1 in (2, 20):
+                prefix = "조회 실패 · "
+            elif states[i] == audit.ASK:
+                prefix = "승인 필요 · " if i+1 in (7, 8, 9, 11, 28, 39, 42) else "범위 제한 · "
             self.assertEqual(line.split("\t"), [
                 f"U-{i + 1:02}", audit.LEVELS[i], str(audit.PAGES[i]), audit.TITLES[i],
-                states[i], f"offline evidence {i + 1}",
+                states[i], prefix + f"offline evidence {i + 1}",
             ])
         self.assertTrue(lines[-1].startswith("#"))
         self.assertEqual(literal_eval(lines[-1][1:].strip()), {
@@ -414,12 +517,17 @@ class RockyTests(unittest.TestCase):
 
     def test_permission_bits(self):
         for mode, uid, expected in [(0o440, 0, audit.OK), (0o640, 0, audit.OK),
-                                    (0o604, 0, audit.BAD), (0o440, 1, audit.BAD)]:
+                                    (0o644, 0, audit.BAD), (0o604, 0, audit.BAD), (0o440, 1, audit.BAD)]:
             audit.results.clear()
             with patch.object(Path, "lstat", return_value=SimpleNamespace(
                     st_mode=0o100000 | mode, st_uid=uid)):
                 audit.access(63, ["sudoers"], 0o640)
             self.assertEqual(audit.results[63][0], expected)
+
+        audit.results.clear()
+        with patch.object(Path, "lstat", return_value=SimpleNamespace(st_mode=stat.S_IFLNK | 0o440)):
+            audit.access(63, ["sudoers"], 0o640)
+        self.check_manual(63, "비정규")
 
     def test_unreadable_is_not_pass(self):
         with patch.object(Path, "lstat", side_effect=PermissionError):
