@@ -85,6 +85,61 @@ class RockyTests(unittest.TestCase):
         for n in (39, 42):
             self.check_manual(n, "승인 필요")
 
+    def test_unit_load_is_local(self):
+        self.collect_services("chronyd.service loaded active running\n"
+                              "telnet.service not-found active running\nold.service masked active exited")
+        self.assertEqual(audit.results[34][0], audit.OK)
+        self.assertEqual(audit.results[65][0], audit.OK)
+        self.check_manual(52, "범위 제한")
+        self.assertNotIn("조회 실패", str(audit.results))
+
+    def test_missing_optional_files_and_permission_denied(self):
+        self.local_users()
+        for exception, reason in [(FileNotFoundError, "범위 제한"), (PermissionError, "조회 실패")]:
+            audit.results.clear()
+            with patch.object(audit, "active", side_effect=exception), patch.object(Path, "iterdir", return_value=[]), \
+                    patch.object(Path, "glob", return_value=[]), patch.object(Path, "is_file", return_value=False), \
+                    patch.object(Path, "is_symlink", return_value=False), patch.object(audit, "shadow_fields", return_value={}):
+                audit.log_policy({"systemd-journald"})
+                audit.defaults()
+                audit.passwords()
+                audit.attempt([5,6,7,8,9,10,11], audit.accounts)
+            for code in (2, 11, 30, 66):
+                self.check_manual(code, reason)
+                self.assertTrue(audit.results[code][1].startswith(reason))
+
+    def test_excluded_paths_are_scope_limits(self):
+        users = [SimpleNamespace(pw_dir="/link"), SimpleNamespace(pw_dir="relative")]
+        with patch.object(audit, "interactive", users, create=True), patch.object(Path, "is_symlink", return_value=True):
+            audit.homes()
+        for code in (24, 31, 32):
+            self.check_manual(code, "범위 제한", "제외 2개")
+        with patch.object(audit, "banner_text", side_effect=OSError(audit.errno.ELOOP, "PRIVATE")), \
+                patch.object(Path, "is_file", return_value=False):
+            audit.banner_policy("/etc/PRIVATE")
+        self.check_manual(62, "범위 제한")
+
+    def test_known_command_statuses(self):
+        error = audit.subprocess.CalledProcessError
+        for status, reason in [(252, "범위 제한"), (1, "조회 실패")]:
+            audit.results.clear()
+            audit.results.update({36: (audit.OK, ""), 52: (audit.OK, "")})
+            replies = ["permitrootlogin no\nbanner none", error(3, "PRIVATE", output="inactive"),
+                       error(status, "PRIVATE"), error(status, "PRIVATE")]
+            with patch.object(audit, "cmd", side_effect=replies), patch.object(Path, "is_file", return_value=False):
+                audit.attempt([1, 62], audit.ssh_policy)
+                audit.attempt(28, audit.firewall)
+            self.check_manual(62, "범위 제한", "sshd 비활성")
+            self.check_manual(1, reason)
+            self.check_manual(28, reason)
+        for status in (2, 3, 5, 6):
+            audit.results.clear()
+            stack = ["auth required pam_faillock.so preauth"]
+            with patch.object(audit, "active", side_effect=[["deny=5"], stack, stack]), \
+                    patch.object(audit, "cmd", side_effect=error(status, "PRIVATE")):
+                audit.lockout()
+            self.check_manual(3, "조회 실패" if status == 5 else "범위 제한", "deny=5")
+
     def test_partial_access_and_failure_detail(self):
         with patch.object(Path, "lstat", side_effect=[PermissionError("PRIVATE"),
                           SimpleNamespace(st_mode=stat.S_IFREG | 0o666, st_uid=0)]):

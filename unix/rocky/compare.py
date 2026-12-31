@@ -38,6 +38,7 @@ def read_report(path):
     if datetime.fromisoformat(timestamp).tzinfo is None:
         raise ValueError
 
+    legacy = tuple(map(int, version[1].split("."))) < (1, 4)
     rows = {}
     for line in lines[3:-1]:
         code, level, page, title, state, detail = line.split("\t")
@@ -46,9 +47,11 @@ def read_report(path):
                 or state not in (OK, BAD, ASK, NA) or not detail.strip()):
             raise ValueError
         # Recognize old failure text without treating zero error counts as failures.
-        failed = detail.startswith(("조회 실패", "조회 제한 ")) or bool(re.search(
-            r"조회 (?:오류|제한) [1-9][0-9]*건|사용일 조회 제한|캐시 조회 실패|공지 조회 제한|"
-            r"내용 조회 제한|(?:auth|postlogin) 조회 (?:실패|제한)", detail))
+        failed = detail.startswith("조회 실패")
+        if legacy:
+            failed |= bool(re.search(
+                r"^조회 제한 |조회 (?:오류|제한) [1-9][0-9]*건|사용일 조회 제한|캐시 조회 실패|"
+                r"공지 조회 제한|내용 조회 제한|(?:auth|postlogin) 조회 (?:실패|제한)", detail))
         rows[code] = state, failed
 
     totals = {}

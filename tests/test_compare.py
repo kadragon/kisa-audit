@@ -53,6 +53,14 @@ class Comparison(unittest.TestCase):
         self.run_tool(False)
         self.assertEqual(self.out.read_text(), html)
 
+    def test_reason_prefix_supersedes_legacy_text(self):
+        for version, failed in [("1.3.5", True), ("1.4.0", False), ("1.10.0", False)]:
+            data = fixture([ASK], version).replace("조회 오류 0건", "범위 제한 · SSH 기본 Banner 내용 조회 제한", 1)
+            self.old.write_text(data)
+            report = compare.read_report(self.old)
+            self.assertEqual(report[2]["U-01"], (ASK, failed))
+            self.assertIn("조회 실패<strong>" + str(int(failed)), compare.render(report, report))
+
     def test_versions(self):
         for version, release in [("1.4.0", "10.3"), ("1.3.5", "10.2")]:
             self.new.write_text(fixture([OK], version, release))
