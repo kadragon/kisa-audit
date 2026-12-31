@@ -167,6 +167,14 @@ class RockyTests(unittest.TestCase):
             self.assertTrue(audit.results[n][1].startswith("조회 실패"))
         self.check_manual(32, "조회 실패")
 
+    def test_faillock_absent_and_denied(self):
+        stack = ["auth required pam_faillock.so preauth"]
+        for error, reason in [(FileNotFoundError, "범위 제한"), (PermissionError, "조회 실패")]:
+            audit.results.clear()
+            with patch.object(audit, "active", side_effect=[error, stack, stack]):
+                audit.lockout()
+            self.check_manual(3, reason)
+
     def test_faillock_unspecified_and_override(self):
         for config, option in [([], ""), (["deny=11"], " deny=5"), (["deny=5"], " conf=/PRIVATE")]:
             audit.results.clear()

@@ -253,7 +253,10 @@ def passwords():
 
 
 def lockout():
-    limits = re.findall(r"(?m)^deny\s*=\s*(\d+)$", "\n".join(active("/etc/security/faillock.conf")))
+    config = settings("/etc/security/faillock.conf")
+    if config is None:
+        return manual(3, "faillock 설정 읽기 제한", failed=True)
+    limits = re.findall(r"(?m)^deny\s*=\s*(\d+)$", "\n".join(config))
     stacks = [active("/etc/pam.d/"+f) for f in ("system-auth","password-auth")]
     modules = [s for stack in stacks for s in stack if "pam_faillock.so" in s.split()]
     if not modules:
