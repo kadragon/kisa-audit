@@ -336,10 +336,13 @@ class RockyTests(unittest.TestCase):
                     audit.banner_text("/etc/notice")
 
     def test_report(self):
+        from ast import literal_eval
+
+        states = [audit.OK] + [audit.BAD] * 2 + [audit.NA] * 3 + [audit.ASK] * 61
         data = {"/etc/passwd":"PRIVATE:x:101:10::/PRIVATE:/bin/bash", "/etc/group":"PRIVATE:x:10:"}
         def fill(keys,fn,*args):
             for key in [keys] if isinstance(keys,int) else keys:
-                audit.manual(key,"offline\tevidence\nonly")
+                audit.put(key, states[key - 1], f"offline\tevidence\n{key}")
         out = io.StringIO()
         self.enterContext(patch.multiple(audit, create=True, users=[], groups=[], interactive=[],
                                          uids=set(), gids=set(), local_groups=set()))
@@ -351,9 +354,15 @@ class RockyTests(unittest.TestCase):
         self.assertNotIn("PRIVATE",out.getvalue())
         self.assertIn("v1.3.5",lines[0])
         self.assertEqual(len(lines),71)
-        for n,line in enumerate(lines[3:-1],1):
-            self.assertEqual(len(line.split("\t")),6)
-            self.assertTrue(line.startswith(f"U-{n:02}\t"))
+        for i, line in enumerate(lines[3:-1]):
+            self.assertEqual(line.split("\t"), [
+                f"U-{i + 1:02}", audit.LEVELS[i], str(audit.PAGES[i]), audit.TITLES[i],
+                states[i], f"offline evidence {i + 1}",
+            ])
+        self.assertTrue(lines[-1].startswith("#"))
+        self.assertEqual(literal_eval(lines[-1][1:].strip()), {
+            audit.OK: 1, audit.BAD: 2, audit.NA: 3, audit.ASK: 61,
+        })
 
     def test_metadata(self):
         for data in (audit.LEVELS, audit.PAGES, audit.TITLES):
