@@ -219,28 +219,51 @@ class UbuntuTests(unittest.TestCase):
         summary = audit.log_blocks(["/var/log/syslog", "/var/log/auth.log", "{", "weekly", "rotate 7", "}"])
         self.assertIn("auth.log=weekly, rotate=7", summary)
 
-    def check_nginx(self, entries, expected, exceptions=0):
+    def check_nginx(self, entries, expected, exceptions=0, *, directory_links=()):
         audit.results.clear()
         rows = [(str(p.parent), [], [p.name]) for p in entries]
+        attrs = entries.copy()
+        for p in directory_links:
+            rows.append((str(p.parent), [p.name], []))
+            attrs[p] = SimpleNamespace(st_mode=stat.S_IFLNK | 0o777)
         with patch.object(audit.os, "walk", side_effect=lambda base, **kw: rows if base == "/var/log" else []), \
-                patch.object(Path, "lstat", lambda p: entries[p]):
+                patch.object(audit.os.path, "ismount", return_value=False), \
+                patch.object(Path, "lstat", lambda p: attrs[p]):
             audit.files()
         state, detail = audit.results[67]
         self.assertEqual(state, expected)
         self.assertIn(f"배포판 예외 후보 {exceptions}개", detail)
+        self.assertIn(f"디렉터리 링크 제외 {len(directory_links)}개", detail)
         self.assertNotIn("PRIVATE", detail)
+
+    def test_nginx_root_logs(self):
+        log = Path("/var/log/nginx/access.log")
+        for gid, mode, expected in [(2, 0o640, OK), (0, 0o644, OK), (0, 0o664, BAD)]:
+            with self.subTest(gid=gid, mode=mode):
+                self.check_nginx({log: metadata(0, gid, mode)}, expected)
+
+    def test_nginx_symlinks(self):
+        directory = Path("/var/log/nginx")
+        link = {directory / "PRIVATE.log": SimpleNamespace(st_mode=stat.S_IFLNK | 0o777)}
+        compliant = {Path("/var/log/other"): metadata(0, 0, 0o644)}
+        with self.subTest(case="no regular logs"):
+            self.check_nginx(link, ASK)
+        with self.subTest(case="file link"):
+            self.check_nginx({**compliant, **link}, OK)
+        for path in (directory, directory / "PRIVATE"):
+            with self.subTest(directory_link=path):
+                self.check_nginx(compliant, ASK, directory_links=(path,))
 
     def test_nginx_logs(self):
         directory = Path("/var/log/nginx")
         for name, mode in [("access.log", 0o640), ("error.log.1", 0o600), ("PRIVATE.log.12.gz", 0o440)]:
             with self.subTest(name=name):
                 self.check_nginx({directory / name: metadata(33, 2, mode)}, ASK, 1)
-        for attrs in [metadata(0, 2, 0o640), metadata(111, 2, 0o640), metadata(33, 0, 0o640),
+        for attrs in [metadata(111, 2, 0o640), metadata(33, 0, 0o640),
                       metadata(33, 2, 0o644), metadata(33, 2, 0o660), metadata(33, 2, 0o4640),
-                      metadata(33, 2, 0o640, links=2), SimpleNamespace(st_mode=stat.S_IFLNK | 0o777)]:
+                      metadata(33, 2, 0o640, links=2)]:
             with self.subTest(attrs=attrs):
                 self.check_nginx({directory / "access.log": attrs}, BAD)
-        self.check_nginx({directory: SimpleNamespace(st_mode=stat.S_IFLNK | 0o777)}, BAD)
         for name in ("PRIVATE", ".PRIVATE.log", "access.log.gz", "access.log.old", "access.log.1.gz.bak",
                      "subdir/access.log", "/var/log/access.log", "/var/log/nginx-other/access.log"):
             with self.subTest(name=name):

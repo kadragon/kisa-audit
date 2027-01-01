@@ -19,7 +19,7 @@ import stat
 import subprocess
 import sys
 
-VERSION = "1.4.1"
+VERSION = "1.4.2"
 NGINX_LOG_DIR = "/var/log/nginx"
 LEVELS = "상상상상상상하중하중하하중상상상상상상상상상상상상상상상하중중중하상상상상상상상상상상상상상상중상상중중하중중하중중상중상하중상중중중"
 PAGES = list(map(int, "12 15 21 25 27 29 31 32 33 34 35 36 37 39 40 41 42 44 45 46 48 49 50 51 52 53 54 56 61 62 65 66 67 68 70 77 80 83 86 89 93 96 99 102 105 111 113 116 118 121 122 124 127 131 134 135 139 141 143 145 148 150 159 160 164 166 171".split()))
@@ -437,12 +437,11 @@ def adm_log(st, mode, owner):
 
 
 def log_verdict(directory, name, st, mode):
-    base = re.sub(r"\.[0-9]+(?:\.gz)?\Z", "", name)
-    # Check nginx first. Even root ownership differs from the packaged logrotate rule.
-    if directory == NGINX_LOG_DIR and base.endswith(".log") and not base.startswith("."):
-        return ASK if st.st_nlink == 1 and adm_log(st, mode, "www-data") else BAD
     if not st.st_uid and not mode & ~0o644:
         return OK
+    base = re.sub(r"\.[0-9]+(?:\.gz)?\Z", "", name)
+    if directory == NGINX_LOG_DIR and base.endswith(".log") and not base.startswith("."):
+        return ASK if st.st_nlink == 1 and adm_log(st, mode, "www-data") else BAD
     if directory != "/var/log":
         return BAD
     if base in ("auth.log", "syslog", "kern.log", "mail.log", "user.log", "cron.log",
@@ -476,10 +475,6 @@ def files():
                     counts["errors"] += 1
                     continue
                 if stat.S_ISLNK(s.st_mode):
-                    if directory == NGINX_LOG_DIR or str(p) == NGINX_LOG_DIR:
-                        counts[67] += 1
-                        logs["심볼릭 링크"] += 1
-                        continue
                     linked_dirs += name in dirs
                     continue
                 if base == "/dev":
