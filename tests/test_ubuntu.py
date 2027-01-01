@@ -34,7 +34,8 @@ class UbuntuTests(unittest.TestCase):
     def setUp(self):
         audit.results.clear()
         self.enterContext(patch.multiple(
-            audit, create=True, users=[SimpleNamespace(pw_name="syslog", pw_uid=111)],
+            audit, create=True, interactive=[], gids=set(),
+            users=[SimpleNamespace(pw_name="syslog", pw_uid=111)],
             groups=[audit.grp.struct_group((name, "", gid, [])) for gid, name in
                     enumerate(("root", "shadow", "adm", "utmp", "crontab"))],
             uids={0, 111}, local_groups=set(range(5))))
