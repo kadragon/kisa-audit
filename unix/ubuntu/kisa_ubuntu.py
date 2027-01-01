@@ -19,7 +19,8 @@ import stat
 import subprocess
 import sys
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
+NGINX_LOG_DIR = "/var/log/nginx"
 LEVELS = "상상상상상상하중하중하하중상상상상상상상상상상상상상상상하중중중하상상상상상상상상상상상상상상중상상중중하중중하중중상중상하중상중중중"
 PAGES = list(map(int, "12 15 21 25 27 29 31 32 33 34 35 36 37 39 40 41 42 44 45 46 48 49 50 51 52 53 54 56 61 62 65 66 67 68 70 77 80 83 86 89 93 96 99 102 105 111 113 116 118 121 122 124 127 131 134 135 139 141 143 145 148 150 159 160 164 166 171".split()))
 TITLES = """root 원격 로그인|암호 정책|실패 잠금|암호 분리 저장|UID 0|su 그룹 제한|계정 필요성|관리 그룹|그룹 필요성|UID 중복|로그인 셸|유휴 종료|암호 저장 방식
@@ -430,17 +431,28 @@ def defaults():
            f"({', '.join(pam)}) · 로그인 시 실제 적용 미확인", failed=failed)
 
 
-def ubuntu_log(directory, name, st, mode):
+def adm_log(st, mode, owner):
+    return (not mode & ~0o640 and group_matches(st, "adm")
+            and any(u.pw_name == owner and u.pw_uid == st.st_uid for u in users))
+
+
+def log_verdict(directory, name, st, mode):
+    base = re.sub(r"\.[0-9]+(?:\.gz)?\Z", "", name)
+    # Check nginx first. Even root ownership differs from the packaged logrotate rule.
+    if directory == NGINX_LOG_DIR and base.endswith(".log") and not base.startswith("."):
+        return ASK if st.st_nlink == 1 and adm_log(st, mode, "www-data") else BAD
+    if not st.st_uid and not mode & ~0o644:
+        return OK
     if directory != "/var/log":
-        return False
-    base = re.sub(r"\.[0-9]+(?:\.gz)?$", "", name)
+        return BAD
     if base in ("auth.log", "syslog", "kern.log", "mail.log", "user.log", "cron.log",
                 "ufw.log", "daemon.log", "mail.err", "mail.info", "mail.warn", "lpr.log",
                 "messages", "debug", "cloud-init.log"):
-        return (not mode & ~0o640 and group_matches(st, "adm")
-                and any(u.pw_name == "syslog" and u.pw_uid == st.st_uid for u in users))
+        return ASK if adm_log(st, mode, "syslog") else BAD
     accounting = {"wtmp": 0o664, "lastlog": 0o664, "btmp": 0o660}
-    return not st.st_uid and group_matches(st, "utmp") and mode == accounting.get(base)
+    if not st.st_uid and group_matches(st, "utmp") and mode == accounting.get(base):
+        return ASK
+    return BAD
 
 
 def files():
@@ -464,6 +476,10 @@ def files():
                     counts["errors"] += 1
                     continue
                 if stat.S_ISLNK(s.st_mode):
+                    if directory == NGINX_LOG_DIR or str(p) == NGINX_LOG_DIR:
+                        counts[67] += 1
+                        logs["심볼릭 링크"] += 1
+                        continue
                     linked_dirs += name in dirs
                     continue
                 if base == "/dev":
@@ -500,10 +516,10 @@ def files():
                     counts["logs"] += 1
                     counts["owner"] += s.st_uid != 0
                     counts["mode"] += bool(mode & ~0o644)
-                    if s.st_uid or mode & ~0o644:
-                        if ubuntu_log(directory, name, s, mode):
-                            counts["exceptions"] += 1
-                            continue
+                    verdict = log_verdict(directory, name, s, mode)
+                    if verdict == ASK:
+                        counts["exceptions"] += 1
+                    elif verdict == BAD:
                         counts[67] += 1
                         kind = "로그인 이력" if re.fullmatch(r"(?:btmp|wtmp|lastlog)(?:[-.].*)?",name) else "기타"
                         logs[f"{kind} {mode:04o}"] += 1
