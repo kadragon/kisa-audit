@@ -2,6 +2,12 @@
 
 ## Ubuntu 24.04 LTS 읽기 전용 진단
 
+### v1.4.2 U-67 일반 기준과 링크 처리 복원
+
+[v1.4.1](https://github.com/kadragon/kisa-audit/pull/35)에서 nginx 예외를 먼저 적용해 기준을 충족한 root 소유 로그를 취약으로 판정했다. nginx 로그 디렉터리와 그 안의 항목이 심볼릭 링크인 경우에도 위반으로 집계했다. [회귀 검사](../tests/test_ubuntu.py)에서 root 소유 2건과 링크 처리 4건의 오류를 재현했다. 같은 검사는 변경 전 [v1.4.0](https://github.com/kadragon/kisa-audit/pull/34)과 수정한 v1.4.2에서 통과했다.
+
+`root:adm` 0640과 `root:root` 0644는 양호다. 파일 심볼릭 링크는 건너뛰고 디렉터리 심볼릭 링크는 탐색 제외 건수에만 포함한다. 일반 로그가 없거나 디렉터리 링크를 제외한 경우에는 다른 위반이 없으면 수동 확인한다. nginx 예외 후보와 별도 위반이 함께 있으면 취약이다. v1.4.2는 모의 입력으로 검증했고 관리자 권한으로 실행하지 않았다.
+
 ### v1.4.1 nginx 로그 권한
 
 Ubuntu Noble의 [nginx-common 기본판](https://archive.ubuntu.com/ubuntu/pool/main/n/nginx/nginx-common_1.24.0-2ubuntu7_all.deb)과 업데이트판 1.24.0-2ubuntu7.23의 SHA-256을 APT 색인과 대조했다. 두 패키지 모두 설치 스크립트가 새 access.log·error.log에 `www-data:adm`과 0640을 지정하고, logrotate 설정도 `/var/log/nginx/*.log`에 같은 소유권과 권한을 지정한다.
