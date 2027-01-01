@@ -77,6 +77,21 @@ class Comparison(unittest.TestCase):
         self.assertNotIn("PRIVATE", self.out.read_text())
         self.assertIn("조회 실패<strong>67", self.out.read_text())
 
+    def test_ubuntu_only_pairs(self):
+        self.old.write_text(fixture([BAD], "1.4.0", "Ubuntu 24.04"))
+        for release in ("10.3", "24.04", "Ubuntu 22.04", "Ubuntu 24.04.5", "Ubuntu 24.04 PRIVATE"):
+            with self.subTest(release=release):
+                self.new.write_text(fixture([OK], "1.4.0", release))
+                self.run_tool(False)
+                self.assertFalse(self.out.exists())
+        self.new.write_text(fixture([OK], "1.4.0", "Ubuntu 24.04"))
+        self.run_tool(True)
+        html = self.out.read_text()
+        self.assertIn("Ubuntu 재점검", html)
+        self.assertIn("개선<strong>1</strong>", html)
+        self.assertNotIn("Rocky", html)
+        self.assertNotIn("PRIVATE", html)
+
     def test_reject_invalid(self):
         source = fixture([BAD])
         for key, replacement in [

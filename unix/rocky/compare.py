@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Compare two saved Rocky reports locally. Never emit input text or paths."""
+"""Compare two saved Rocky or Ubuntu reports locally. Never emit input text or paths."""
 import argparse
 from collections import Counter
 from datetime import datetime
@@ -29,16 +29,19 @@ def read_report(path):
     if len(lines) != 71 or lines[1:3] != [SCOPE, COLUMNS]:
         raise ValueError
     header = lines[0].split(" · ")
+    ubuntu = len(header) == 4 and header[1] == "Ubuntu 24.04"
     if header[0] == "# KISA 2026 Unix v1.1" and len(header) == 5:
         del header[1]  # Older reports included a host identifier.
     label, release, timestamp, privilege = header
     version = re.fullmatch(r"# KISA 2026 Unix v([0-9]{1,3}(?:\.[0-9]{1,3}){1,2})", label)
-    if not version or not re.fullmatch(r"10(?:\.[0-9]{1,3})?", release) or privilege != "root=True":
+    if not version or privilege != "root=True":
+        raise ValueError
+    if not ubuntu and not re.fullmatch(r"10(?:\.[0-9]{1,3})?", release):
         raise ValueError
     if datetime.fromisoformat(timestamp).tzinfo is None:
         raise ValueError
 
-    legacy = tuple(map(int, version[1].split("."))) < (1, 4)
+    legacy = not ubuntu and tuple(map(int, version[1].split("."))) < (1, 4)
     rows = {}
     for line in lines[3:-1]:
         code, level, page, title, state, detail = line.split("\t")
@@ -84,6 +87,11 @@ def classify(before, after, comparable):
 
 
 def render(before, after):
+    ubuntu = before[1] == "Ubuntu 24.04"
+    if ubuntu != (after[1] == "Ubuntu 24.04"):
+        raise ValueError
+    distro = "Ubuntu" if ubuntu else "Rocky Linux"
+    prefix = "" if ubuntu else "Rocky "
     comparable = before[:2] == after[:2]
     rows = []
     counts = Counter()
@@ -95,13 +103,13 @@ def render(before, after):
         rows.append((GROUPS.index(group), f"<tr><th scope=row>{code}</th>" +
                      "".join(f"<td>{escape(cell)}</td>" for cell in [*cells, group]) + "</tr>"))
     summary = "".join(f"<li>{g}<strong>{counts[g]}</strong></li>" for g in GROUPS)
-    versions = " → ".join(f"v{escape(v)} · Rocky {escape(os_version)}" for v, os_version, _ in (before, after))
+    versions = " → ".join(f"v{escape(v)} · {prefix}{escape(os_version)}" for v, os_version, _ in (before, after))
     note = ("동일 버전에서 취약 → 양호는 개선, 양호 → 취약은 악화로 집계합니다." if comparable else
             "버전이 달라 개선·악화를 집계하지 않았습니다. 같은 판정도 기준이 달라졌을 수 있습니다.")
     return f"""<!doctype html>
 <html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-<title>Rocky Linux 재점검 비교</title>
+<title>{distro} 재점검 비교</title>
 <style>
 body{{max-width:960px;margin:auto;padding:4vw;color:#172e42;font:1rem/1.6 system-ui,sans-serif}}
 h1{{font-size:1.6rem;margin:0}}ul{{display:flex;flex-wrap:wrap;list-style:none;padding:0;gap:6px}}
@@ -112,7 +120,7 @@ thead{{background:#17374f;color:white;position:sticky;top:0}}tbody tr:nth-child(
 @media(max-width:540px){{body{{font-size:.85rem}}th,td{{padding:.3em}}th{{white-space:nowrap}}}}
 @media print{{thead{{position:static;color:black;background:white}}tr{{break-inside:avoid}}}}
 </style>
-<h1>Rocky Linux 재점검 비교</h1><p>진단기 {versions} · 관리자 진단 67개</p>
+<h1>{distro} 재점검 비교</h1><p>진단기 {versions} · 관리자 진단 67개</p>
 <p>{note} 두 시점 중 한 번이라도 조회에 실패한 항목은 별도로 셉니다.</p>
 <ul>{summary}</ul>
 <table><thead><tr><th>코드</th><th>이전</th><th>이후</th><th>분류</th></tr></thead>
@@ -121,7 +129,7 @@ thead{{background:#17374f;color:white;position:sticky;top:0}}tbody tr:nth-child(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="같은 대상의 Rocky 진단 두 건을 오프라인으로 비교합니다.")
+    parser = argparse.ArgumentParser(description="같은 대상의 Rocky 또는 Ubuntu 진단 두 건을 오프라인으로 비교합니다.")
     parser.add_argument("before")
     parser.add_argument("after")
     parser.add_argument("html")
@@ -129,7 +137,7 @@ def main():
     try:
         report = render(read_report(args.before), read_report(args.after))
     except (OSError, ValueError):
-        parser.exit(1, "입력 오류 · 비공개 일반 파일, 관리자 진단 버전, 67개 항목과 집계를 확인하세요.\n")
+        parser.exit(1, "입력 오류 · 비공개 일반 파일, 동일 배포판 관리자 진단, 67개 항목과 집계를 확인하세요.\n")
     try:
         fd = os.open(args.html, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as stream:

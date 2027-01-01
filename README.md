@@ -2,11 +2,12 @@
 
 > **이 macOS 진단기는 KISA 공식 도구가 아니며, 8개 점검 항목은 프로젝트 자체 기준입니다.**
 
-서버는 [KISA 2026년 가이드](https://www.kisa.or.kr/2060204/form?postSeq=22) 8~171쪽의 유닉스 67개 항목을 기준으로 점검한다. **진단은 읽기 전용**이다. 서버 조치는 운영자가 별도 도구에서 한 가지씩 선택한다. 진단 결과를 자동으로 조치에 넘기지 않는다.
+서버는 [KISA 2026년 가이드](https://www.kisa.or.kr/2060204/form?postSeq=22) 8~171쪽의 유닉스 67개 항목을 기준으로 점검한다. **진단은 읽기 전용**이다. Rocky Linux 조치는 운영자가 별도 도구에서 한 가지씩 선택한다. 진단 결과를 자동으로 조치에 넘기지 않는다.
 
 | 분야와 환경 | 진단 | 조치 | 검증 범위 |
 | --- | --- | --- | --- |
 | 유닉스 · Rocky Linux 10 | [kisa_rocky.py](unix/rocky/kisa_rocky.py) | [운영 절차](unix/rocky/README.md) | Rocky 10.3 격리 VM에서 진단 v1.4.0의 67개 항목을 확인했다. [조치별 검증 결과](docs/verification.md) |
+| 유닉스 · Ubuntu 24.04 LTS | [kisa_ubuntu.py](unix/ubuntu/kisa_ubuntu.py) | 없음 | [사용법과 배포판 예외](unix/ubuntu/README.md) · [실기와 모의 검사](docs/verification.md#ubuntu-2404-lts-읽기-전용-진단) |
 | PC · macOS | [kisa_macos.py](pc/macos/kisa_macos.py) | 없음 | [자체 기준 8개와 사용법](pc/macos/README.md) |
 | PC · Windows 10/11 | [kisa_windows.ps1](pc/windows/kisa_windows.ps1) | 없음 | [KISA PC 18개와 사용법](pc/windows/README.md) · Windows 11 실기 및 10/11 모의 검사 |
 
@@ -27,6 +28,16 @@
 ```
 
 종료 코드가 0이고 집계 합계가 8인지 확인한다. [항목별 판정과 결과 보관 방법](pc/macos/README.md)을 참고한다.
+
+## Ubuntu 24.04 LTS에서 진단하기
+
+[진단기 한 파일](unix/ubuntu/kisa_ubuntu.py)만 배포할 수 있다. 저장소 최상위에서 결과를 저장하지 않고 집계만 보려면 Bash에서 다음 명령을 실행한다.
+
+```bash
+(set -o pipefail && sudo /usr/bin/python3 -I -B unix/ubuntu/kisa_ubuntu.py | awk '/^# [{]/')
+```
+
+종료 코드 0과 집계 합계 67을 확인한다. [결과 보관과 판정 기준](unix/ubuntu/README.md)에 SSH 소켓, PAM, UFW, APT와 배포판 기본 권한의 확인 범위를 정리했다.
 
 ## Rocky Linux에서 진단하기
 
@@ -53,7 +64,7 @@ ssh -t $server "cd '$remote' && echo '$hash  kisa_rocky.py' | sha256sum -c - && 
 if ($LASTEXITCODE -ne 0) { throw '진단 미완료' }
 ```
 
-## Rocky Linux 결과 읽기
+## Rocky Linux와 Ubuntu 결과 읽기
 
 종료 코드 0, 첫 줄의 `root=True`, 67개 항목과 마지막 집계를 모두 확인한다. 중간에 끊긴 결과는 폐기한다. UTF-8 TSV는 주석 두 줄, 열 이름, 항목별 한 줄, 집계 순서다. 여섯 열에는 코드·중요도·가이드 쪽수·항목명·판정·근거를 담는다. 같은 코드와 버전을 기준으로 전후를 비교한다.
 
@@ -68,7 +79,7 @@ v1.2부터 첫 주석에 서버명을 넣지 않는다. 추가 근거는 건수�
 
 진단 v1.4.0부터 근거 앞의 **조회 실패**는 재조회, **범위 제한**은 미포함 경로나 실제 적용 상태 확인, **승인 필요**는 업무 용도와 승인 기록 대조를 뜻한다. 일부 조회에 실패해도 위반을 확인했다면 취약으로 남긴다.
 
-## Rocky Linux 재점검 비교
+## Rocky Linux와 Ubuntu 재점검 비교
 
 같은 대상에서 보관한 관리자 진단 두 건을 **이전, 이후** 순서로 지정한다. 대상과 시점은 운영자가 별도로 확인한다. Linux에서 신뢰하는 비공개 디렉터리를 사용한다.
 
@@ -78,7 +89,7 @@ python3 -I -B unix/rocky/compare.py before.tsv after.tsv comparison.html
 
 [비교 도구](unix/rocky/compare.py)는 진단과 조치를 실행하지 않는다. UTF-8 일반 파일 두 개(각 1MiB 이하, 그룹·기타 권한 없음, 링크 제외)에서 버전, `root=True`, 여섯 열, U-01~67의 중복·누락, 판정과 집계를 검사한다. HTML은 새 파일에만 0600 이내로 저장한다. 코드와 판정·분류, 버전과 집계만 담고 경로·원문 근거·기기 식별자는 옮기지 않는다. HTML도 TSV와 같은 수준으로 보호한다.
 
-양쪽 중 한 번이라도 조회가 실패하면 별도로 분류한다. 이전 버전은 명시적인 실패 문구만 구별할 수 있다. 해당 없음 전환은 적용 범위 변동으로, 나머지 수동 전환은 별도로 센다. 진단기와 Rocky 버전이 모두 같을 때만 취약 → 양호를 개선, 양호 → 취약을 악화로 집계한다.
+양쪽 중 한 번이라도 조회가 실패하면 별도로 분류한다. 이전 버전은 명시적인 실패 문구만 구별할 수 있다. 해당 없음 전환은 적용 범위 변동으로, 나머지 수동 전환은 별도로 센다. Rocky와 Ubuntu를 섞은 입력은 거부한다. 진단기와 보고서의 운영체제 버전이 모두 같을 때만 취약 → 양호를 개선, 양호 → 취약을 악화로 집계한다.
 
 ## Windows 10/11에서 이 PC 진단하기
 
