@@ -31,6 +31,6 @@ report_dir=$(mktemp -d "$HOME/kisa-ubuntu.XXXXXXXX") &&
 | U-37 | 명령 0750, 설정 0640, cron.hourly부터 cron.yearly까지 주기 스크립트 0755 이내를 확인한다. root:crontab 2755 명령과 일부 root:root 0644 설정은 수동 검토한다. 특수 비트를 임의로 제거하면 예약 관리가 중단될 수 있다. /var/spool/cron 아래 crontabs·[atjobs·atspool](https://manpages.ubuntu.com/manpages/noble/man1/at.1.html)은 대기 항목만 세고 내용은 읽지 않는다. |
 | U-64 | dpkg 설치 상태와 로컬 APT 색인을 쓰는 `apt list --upgradable`에서 갱신 후보와 -security 표시를 센다. 영구 캐시 파일 생성을 끈다. 색인 시점, 보류·단계적 배포, 다른 저장소나 후속 버전에 포함된 보안 수정, 실제 설치 이력을 대조한다. |
 | U-65 | [시각 동기화](https://ubuntu.com/server/docs/explanation/networking/about-time-synchronisation/)는 timesyncd 실행과 이번 부팅의 동기화 성공 표식을 확인한다. 표식만으로 현재 오차나 최근 성공 시각을 보장할 수 없다. chrony·ntp 계열은 수동 확인한다. |
-| U-66·67 | rsyslog 본파일과 50-default.conf, journald 드롭인, syslog·auth.log·kern.log·cron.log 순환 규칙을 확인한다. 로그는 root 소유 0644 이내가 기준이다. 표준 이름의 syslog:adm 0640 이내 로그와 root:utmp의 wtmp·lastlog 0664, btmp 0660은 예외 후보로 남긴다. ACL, 실제 수집·보존과 그룹 접근을 검토한다. |
+| U-66·67 | rsyslog 본파일과 50-default.conf, journald 드롭인, syslog·auth.log·kern.log·cron.log 순환 규칙을 확인한다. 로그는 root 소유 0644 이내가 기준이다. 표준 이름의 syslog:adm 0640 이내 로그와 root:utmp의 wtmp·lastlog 0664, btmp 0660은 예외 후보로 남긴다. v1.4.1부터 `/var/log/nginx` 바로 아래의 숨김 파일이 아닌 일반 파일 중 `*.log`, `*.log.N`, `*.log.N.gz`(N은 숫자)는 `www-data:adm` 소유에 0640 이내일 때만 수동 확인한다. 해당 로그의 다른 소유자·그룹, 허용 범위 밖의 권한과 링크는 취약으로 본다. ACL, 실제 수집·보존과 그룹 접근을 검토한다. |
 
 배포판 예외 후보만 있으면 **수동 확인**이다. 별도 위반은 **취약**으로 남긴다. 운영체제 기본값만으로 예외를 승인하지 않는다. [검증 기록](../../docs/verification.md#ubuntu-2404-lts-읽기-전용-진단)에서 실기와 모의 검사의 범위를 확인한다.

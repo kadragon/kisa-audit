@@ -26,8 +26,8 @@ BASE = "base.service loaded active running"
 SSH = "permitrootlogin prohibit-password\nbanner none"
 
 
-def metadata(uid, gid, mode):
-    return SimpleNamespace(st_uid=uid, st_gid=gid, st_mode=stat.S_IFREG | mode)
+def metadata(uid, gid, mode, links=1):
+    return SimpleNamespace(st_uid=uid, st_gid=gid, st_mode=stat.S_IFREG | mode, st_nlink=links)
 
 
 class UbuntuTests(unittest.TestCase):
@@ -35,10 +35,10 @@ class UbuntuTests(unittest.TestCase):
         audit.results.clear()
         self.enterContext(patch.multiple(
             audit, create=True, interactive=[], gids=set(),
-            users=[SimpleNamespace(pw_name="syslog", pw_uid=111)],
+            users=[SimpleNamespace(pw_name="syslog", pw_uid=111), SimpleNamespace(pw_name="www-data", pw_uid=33)],
             groups=[audit.grp.struct_group((name, "", gid, [])) for gid, name in
                     enumerate(("root", "shadow", "adm", "utmp", "crontab"))],
-            uids={0, 111}, local_groups=set(range(5))))
+            uids={0, 33, 111}, local_groups=set(range(5))))
 
     def tearDown(self):
         self.assertNotIn("PRIVATE", str(audit.results))
@@ -218,6 +218,37 @@ class UbuntuTests(unittest.TestCase):
                 self.assertEqual(audit.results[67][0], expected)
         summary = audit.log_blocks(["/var/log/syslog", "/var/log/auth.log", "{", "weekly", "rotate 7", "}"])
         self.assertIn("auth.log=weekly, rotate=7", summary)
+
+    def check_nginx(self, entries, expected, exceptions=0):
+        audit.results.clear()
+        rows = [(str(p.parent), [], [p.name]) for p in entries]
+        with patch.object(audit.os, "walk", side_effect=lambda base, **kw: rows if base == "/var/log" else []), \
+                patch.object(Path, "lstat", lambda p: entries[p]):
+            audit.files()
+        state, detail = audit.results[67]
+        self.assertEqual(state, expected)
+        self.assertIn(f"배포판 예외 후보 {exceptions}개", detail)
+        self.assertNotIn("PRIVATE", detail)
+
+    def test_nginx_logs(self):
+        directory = Path("/var/log/nginx")
+        for name, mode in [("access.log", 0o640), ("error.log.1", 0o600), ("PRIVATE.log.12.gz", 0o440)]:
+            with self.subTest(name=name):
+                self.check_nginx({directory / name: metadata(33, 2, mode)}, ASK, 1)
+        for attrs in [metadata(0, 2, 0o640), metadata(111, 2, 0o640), metadata(33, 0, 0o640),
+                      metadata(33, 2, 0o644), metadata(33, 2, 0o660), metadata(33, 2, 0o4640),
+                      metadata(33, 2, 0o640, links=2), SimpleNamespace(st_mode=stat.S_IFLNK | 0o777)]:
+            with self.subTest(attrs=attrs):
+                self.check_nginx({directory / "access.log": attrs}, BAD)
+        self.check_nginx({directory: SimpleNamespace(st_mode=stat.S_IFLNK | 0o777)}, BAD)
+        for name in ("PRIVATE", ".PRIVATE.log", "access.log.gz", "access.log.old", "access.log.1.gz.bak",
+                     "subdir/access.log", "/var/log/access.log", "/var/log/nginx-other/access.log"):
+            with self.subTest(name=name):
+                self.check_nginx({directory / name: metadata(33, 2, 0o640)}, BAD)
+
+    def test_nginx_mixed_violations(self):
+        self.check_nginx({Path("/var/log/nginx/access.log"): metadata(33, 2, 0o640),
+                          Path("/var/log/PRIVATE"): metadata(0, 0, 0o666)}, BAD, 1)
 
     def test_cron(self):
         for mode, expected in [(0o2755, ASK), (0o2775, BAD), (0o750, OK)]:
