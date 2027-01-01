@@ -151,13 +151,55 @@ class UbuntuTests(unittest.TestCase):
             self.assertEqual(audit.results[n][0], ASK)
             self.assertTrue(audit.results[n][1].startswith("조회 실패"))
 
+    def test_other_server_names(self):
+        self.services("atftpd.service loaded active running")
+        self.assertEqual(audit.results[44][0], BAD)
+        for alias in ("nfs-ganesha.service", "ganesha.nfsd"):
+            self.services(alias + " loaded active running" if alias.endswith(".service") else BASE,
+                          "systemd" if alias.endswith(".service") else alias)
+            for n in (35, 39, 40):
+                self.assertEqual(audit.results[n][0], ASK)
+        self.services("nsd.service loaded active running")
+        for n in (49, 50, 51):
+            self.assertEqual(audit.results[n][0], ASK)
+
+    def test_environment_path(self):
+        for data in (['PATH=".:/PRIVATE:/usr/bin"'], None):
+            audit.results.clear()
+            with patch.object(Path, "glob", return_value=[]), patch.object(Path, "is_file", return_value=False), \
+                    patch.object(Path, "is_symlink", return_value=False), \
+                    patch.object(audit, "settings", side_effect=lambda p: data if str(p) == "/etc/environment" else []):
+                audit.defaults()
+                self.assertIn("조회 실패" if data is None else "현재·빈 경로 포함 1건", audit.results[14][1])
+
+    def test_yearly_cron_script(self):
+        def attrs(p):
+            if p.name == "PRIVATE":
+                return metadata(0, 0, 0o777)
+            raise FileNotFoundError
+        with patch.object(Path, "lstat", attrs), patch.object(Path, "is_symlink", return_value=False), \
+                patch.object(Path, "is_dir", return_value=True), \
+                patch.object(Path, "iterdir", lambda p: [p/"PRIVATE"] if p.name == "cron.yearly" else []):
+            audit.cron()
+            self.assertEqual(audit.results[37][0], BAD)
+
+    def test_rsyslog_fragments(self):
+        for mode, expected in [(0o640, OK), (0o644, ASK), (0o660, BAD)]:
+            audit.results.clear()
+            with patch.object(Path, "iterdir", return_value=[Path("/etc/rsyslog.d/PRIVATE.conf")]), \
+                    patch.object(Path, "is_symlink", return_value=False), \
+                    patch.object(Path, "lstat", lambda p: metadata(0, 0, mode if p.name == "PRIVATE.conf" else 0o640)):
+                audit.access(21, ["/etc/rsyslog.conf"], 0o640)
+                self.assertEqual(audit.results[21][0], expected)
+
     def test_ubuntu_permissions(self):
         for code, group, mode, expected in [(18, 1, 0o640, ASK), (18, 2, 0o640, BAD),
                                             (18, 1, 0o400, OK), (18, 1, 0o660, BAD),
                                             (21, 0, 0o644, ASK), (21, 0, 0o646, BAD)]:
             audit.results.clear()
-            with patch.object(Path, "lstat", return_value=metadata(0, group, mode)):
-                audit.access(code, ["PRIVATE"], 0o400 if code == 18 else 0o640)
+            with patch.object(Path, "iterdir", return_value=[]), patch.object(Path, "is_symlink", return_value=False), \
+                    patch.object(Path, "lstat", return_value=metadata(0, group, mode)):
+                audit.access(code, ["PRIVATE" if code == 18 else "/etc/rsyslog.conf"], 0o400 if code == 18 else 0o640)
                 self.assertEqual(audit.results[code][0], expected)
 
     def test_logs(self):

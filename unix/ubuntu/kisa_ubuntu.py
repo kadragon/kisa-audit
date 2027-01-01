@@ -74,6 +74,19 @@ def group_matches(st, name):
 
 def access(i, files, limit, owners=(0,), absent=NA):
     found, error, failed, other = [], False, False, False
+    primary = False
+    if i == 21:
+        directory = Path("/etc/rsyslog.d")
+        try:
+            if directory.is_symlink():
+                other = True
+                found.append("설정 디렉터리 링크 제외")
+            else:
+                files = [*files, *(p for p in directory.iterdir() if p.name.endswith(".conf"))]
+        except FileNotFoundError:
+            pass
+        except OSError:
+            failed = True
     for f in files:
         try:
             st = Path(f).lstat()
@@ -87,6 +100,7 @@ def access(i, files, limit, owners=(0,), absent=NA):
             other = True
             found.append("링크 또는 비정규 파일 확인")
             continue
+        primary |= f in ("/etc/rsyslog.conf", "/etc/syslog.conf")
         found.append(f"허용 소유자={st.st_uid in owners}, {mode:04o}")
         if st.st_uid == 0 and (
                 (i == 18 and mode == 0o640 and group_matches(st, "shadow")) or
@@ -95,6 +109,9 @@ def access(i, files, limit, owners=(0,), absent=NA):
             other = True
         else:
             error |= st.st_uid not in owners or bool(mode & ~limit)
+    if i == 21 and found and not primary:
+        other = True
+        found.append("본파일 미확인")
     if failed:
         found.append("일부 파일 속성 미확인")
     if found:
@@ -384,10 +401,13 @@ def defaults():
     locked = sum(locks_tmout(line) for line in lines)
     manual(12, f"{scope}, TMOUT 1~600초 {sum(1<=v<=600 for v in times)}건, 범위 밖 "
            f"{sum(not 1<=v<=600 for v in times)}건, readonly {locked}건 · 로그인 적용 확인", failed=None in sources)
-    paths = [entry for line in lines for entry in path_assignments(line)]
-    manual(14, f"{scope}, PATH 대입 {len(paths)}건, 현재·빈 경로 포함 "
+    environment = settings("/etc/environment")
+    assignments = [s for s in environment or [] if s.startswith(("PATH=", "export PATH="))]
+    paths = [entry for line in lines + assignments for entry in path_assignments(line)]
+    manual(14, f"{scope}, environment 포함 PATH 대입 {len(paths)}건, 현재·빈 경로 포함 "
            f"{sum(current for current, _ in paths)}건, "
-           f"변수 참조 {sum(variable for _, variable in paths)}건 · root 로그인 순서 확인", failed=None in sources)
+           f"변수 참조 {sum(variable for _, variable in paths)}건 · root 로그인 순서 확인",
+           failed=None in sources or environment is None)
     login = settings("/etc/login.defs")
     masks = [v for line in login or [] for v in re.findall(r"^UMASK\s+([0-7]{1,4})$", line)]
     shell = [int(v,8) for line in lines for v in re.findall(r"\bumask\s+([0-7]{1,4})(?=[;\s]|$)", line)]
@@ -561,17 +581,17 @@ def services():
         ("finger fingerd in.fingerd",[34],[]),
         ("rlogin rlogind rsh rshd rexec rexecd shell login.socket in.rlogind in.rshd in.rexecd",[36],[27]),
         ("echo echo-stream echo-dgram discard daytime chargen time-stream time-dgram",[38],[]),
-        ("nfs-server nfsd rpc.mountd nfs-kernel-server",[39],[40]),
+        ("nfs-server nfsd rpc.mountd nfs-kernel-server nfs-ganesha ganesha.nfsd",[39],[40]),
         ("autofs automount automountd",[41],[]),
         ("rpcbind portmap rpc.statd rpc.rquotad rpc.mountd",[42],[]),
         ("nis ypserv ypbind yppasswdd rpc.yppasswdd",[43],[]),
-        ("tftp tftpd tftpd-hpa in.tftpd talk talkd ntalk ntalkd in.talkd in.ntalkd",[44],[]),
+        ("tftp tftpd tftpd-hpa atftpd in.tftpd talk talkd ntalk ntalkd in.talkd in.ntalkd",[44],[]),
         ("postfix master sendmail exim exim4 opensmtpd smtpd",[],[45,46,47,48]),
-        ("bind9 named named-chroot unbound dnsmasq pdns coredns",[],[49,50,51]),
+        ("bind9 nsd named named-chroot unbound dnsmasq pdns coredns",[],[49,50,51]),
         ("telnet telnetd inetutils-telnetd in.telnetd",[52],[]),
         ("vsftpd pure-ftpd proftpd ftpd in.ftpd",[54],[53,56,57]),
         ("snmpd snmptrapd",[58],[59,60,61]),
-        ("smb smbd samba samba-ad-dc nfs-server nfs-kernel-server nfsd rpc.mountd vsftpd proftpd pure-ftpd ftpd in.ftpd",[],[35]),
+        ("smb smbd samba samba-ad-dc nfs-server nfs-kernel-server nfs-ganesha ganesha.nfsd nfsd rpc.mountd vsftpd proftpd pure-ftpd ftpd in.ftpd",[],[35]),
     ]:
         related = set(pattern.split())
         observed = legacy or bool(names & related)
@@ -805,7 +825,7 @@ def cron():
         inspect(Path("/usr/bin")/name,"command")
     for name in ("crontab","anacrontab","cron.allow","cron.deny","at.allow","at.deny"):
         inspect(Path("/etc")/name,"config")
-    for d in ("cron.d","cron.hourly","cron.daily","cron.weekly","cron.monthly"):
+    for d in ("cron.d","cron.hourly","cron.daily","cron.weekly","cron.monthly","cron.yearly"):
         directory = Path("/etc")/d
         try:
             if directory.is_dir() and not directory.is_symlink():
@@ -895,11 +915,17 @@ def main():
     attempt([24,31,32],homes)
     attempt([12,14,30],defaults)
     attempt([15,17,23,25,26,33,67],files)
-    for n,paths,mode in [(16,"passwd",0o644),(18,"shadow",0o400),(19,"hosts",0o644),
-                          (20,"inetd.conf xinetd.conf",0o600),(21,"rsyslog.conf syslog.conf",0o640),
-                          (22,"services",0o644),(29,"hosts.lpd",0o600)]:
-        owner = tuple(g.pw_uid for g in users if g.pw_name in ("root","bin","sys")) if n in (21,22) else (0,)
-        attempt(n,access,n,["/etc/"+x for x in paths.split()],mode,owner,NA if n==20 else OK if n==29 else ASK)
+    for n, paths, mode in [
+        (16, ["/etc/passwd"], 0o644),
+        (18, ["/etc/shadow"], 0o400),
+        (19, ["/etc/hosts"], 0o644),
+        (20, ["/etc/inetd.conf", "/etc/xinetd.conf"], 0o600),
+        (21, ["/etc/rsyslog.conf", "/etc/syslog.conf"], 0o640),
+        (22, ["/etc/services"], 0o644),
+        (29, ["/etc/hosts.lpd"], 0o600),
+    ]:
+        owner = tuple(u.pw_uid for u in users if u.pw_name in ("root", "bin", "sys")) if n in (21, 22) else (0,)
+        attempt(n, access, n, paths, mode, owner, NA if n == 20 else OK if n == 29 else ASK)
     attempt(55,ftp_shell)
     attempt([1,27,62,*range(34,37),*range(38,55),*range(56,62),65,66],services)
     attempt(28,firewall)
