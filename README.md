@@ -1,6 +1,8 @@
 # KISA 보안 점검
 
-> **이 macOS 진단기는 KISA 공식 도구가 아니며, 8개 점검 항목은 프로젝트 자체 기준입니다.**
+> **이 저장소의 진단기, 조치 도구와 문서는 모두 개인이 만든 비공식 자료다.** KISA(한국인터넷진흥원)와 관련이 없고 KISA의 승인이나 검증을 받지 않았다. 판정은 가이드를 해석한 1차 점검 결과이며 공식 평가를 대신하지 않는다. macOS 진단기의 8개 항목은 KISA 가이드에 없는 프로젝트 자체 기준이다.
+
+**English summary.** Read-only security checkers for Rocky Linux 10, Ubuntu 24.04 LTS and Windows 10/11, based on the 2026 KISA (Korea Internet & Security Agency) vulnerability assessment guide, plus a macOS checker that uses this project's own criteria. A separate opt-in hardening tool covers Rocky Linux only. The whole project is unofficial and is not affiliated with or endorsed by KISA. Documentation and output are in Korean. The code is available under the [MIT License](LICENSE).
 
 서버는 [KISA 2026년 가이드](https://www.kisa.or.kr/2060204/form?postSeq=22) 8~171쪽의 유닉스 67개 항목을 기준으로 점검한다. **진단은 읽기 전용**이다. Rocky Linux 조치는 운영자가 별도 도구에서 한 가지씩 선택한다. 진단 결과를 자동으로 조치에 넘기지 않는다.
 
@@ -114,3 +116,11 @@ Python 검사는 리눅스에서 관리자 권한 없이 저장소 최상위에�
 ```bash
 python3 -I -B -m unittest discover -s tests
 ```
+
+## 기여하기
+
+오류 제보와 변경 제안 방법은 [기여 안내](CONTRIBUTING.md)에 있다. 진단 결과, 호스트명, 로그와 인증 정보는 이슈나 PR에 올리지 않는다.
+
+## 라이선스
+
+이 프로젝트의 코드와 직접 작성한 문서에는 [MIT 라이선스](LICENSE)를 적용한다. **KISA 가이드는 적용 대상이 아니다.** 대조에 필요한 항목 코드, 항목명, 중요도와 쪽수만 인용하고 판정 기준은 직접 요약했다. 가이드의 권리는 원저작자에게 있다. 가이드 원문은 [KISA 게시물](https://www.kisa.or.kr/2060204/form?postSeq=22)에서 확인한다.
